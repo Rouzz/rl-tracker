@@ -1,5 +1,12 @@
 @echo off
-cd /d "%~dp0"
+rem Sans argument : le suivi s'ouvre dans sa fenetre, sans terminal (pythonw).
+rem Avec arguments (--console, bilan, mmr...) : dans ce terminal, comme avant.
+set "ICI=%~dp0"
+if "%~1"=="" (
+  where pyw >nul 2>nul && (start "" /D "%ICI%." pyw -3 "%ICI%rl_tracker.py" & exit /b 0)
+  where pythonw >nul 2>nul && (start "" /D "%ICI%." pythonw "%ICI%rl_tracker.py" & exit /b 0)
+)
+cd /d "%ICI%"
 title Suivi Rocket League
 set PYCMD=python
 where py >nul 2>nul

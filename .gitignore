@@ -1,2 +1,7 @@
 matchs.json
 matchs.json.bak
+matchs.lock
+matchs.tmp
+__pycache__/
+suivi.log
+suivi.log.1

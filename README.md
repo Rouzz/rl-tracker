@@ -1,6 +1,6 @@
 # Suivi Rocket League
 
-Petit outil perso qui enregistre chaque match de Rocket League et affiche le ratio victoires/défaites par mode, pour la session, la journée ou la semaine.
+Petit outil perso qui enregistre chaque match de Rocket League et affiche le ratio victoires/défaites par mode, pour la session, la journée ou la semaine, dans une fenêtre faite pour un second écran.
 
 Il lit la [Stats API officielle](https://www.rocketleague.com/en/developer/stats-api) du jeu, qui diffuse les événements du match en local sur le PC. Rien n'est injecté dans le jeu et aucune donnée n'est envoyée sur Internet.
 
@@ -33,14 +33,16 @@ Mets ces fichiers dans un même dossier, où tu as le droit d'écrire (pas dans 
 | Fichier | Rôle |
 |---|---|
 | `rl_tracker.py` | L'outil |
-| `Lancer_suivi.bat` | Lance le suivi par double-clic |
+| `interface.html` | La page affichée dans la fenêtre du suivi |
+| `Suivi_RL.pyw` | Lance le suivi par double-clic, sans aucune fenêtre noire |
+| `Lancer_suivi.bat` | Pareil (une fenêtre noire apparaît une fraction de seconde), et lance les commandes en mode terminal |
 | `Steam_avec_suivi.bat` | Lance le suivi en même temps que le jeu, depuis Steam |
 
 ### 3. Activer la Stats API
 
 1. Ferme Rocket League.
-2. Double-clique sur `Lancer_suivi.bat`.
-3. Réponds `o` quand il propose d'activer la Stats API.
+2. Double-clique sur `Suivi_RL.pyw`.
+3. Clique sur **Activer** dans le bandeau « La Stats API n'est pas activée ».
 
 L'outil modifie `TAStatsAPI.ini` (ou `DefaultStatsAPI.ini`) dans `rocketleague\TAGame\Config`, après en avoir fait une copie `.bak`. S'il ne trouve pas le jeu, ajoute ceci toi-même dans ce fichier :
 
@@ -58,13 +60,33 @@ PacketSendRate=5
 "C:\chemin\vers\Steam_avec_suivi.bat" %command%
 ```
 
-Une fenêtre vide s'ouvre en plus de celle du suivi : elle sert à lancer le jeu, laisse-la ouverte. Pour revenir en arrière, vide le champ.
+Une fenêtre noire vide s'ouvre en plus de celle du suivi : elle sert à lancer le jeu, laisse-la ouverte. Pour revenir en arrière, vide le champ.
 
-**Avec Windows :** `Win + R`, tape `shell:startup`, et place dans ce dossier un raccourci vers `Lancer_suivi.bat`. Le suivi attendra que le jeu démarre.
+**Avec Windows :** `Win + R`, tape `shell:startup`, et place dans ce dossier un raccourci vers `Suivi_RL.pyw`. Le suivi attendra que le jeu démarre ; tant que sa fenêtre est ouverte, il tourne.
 
 ## Utilisation
 
-Laisse la fenêtre du suivi ouverte pendant que tu joues. Seuls les matchs joués pendant qu'il tourne sont enregistrés.
+Laisse la fenêtre du suivi ouverte pendant que tu joues. Seuls les matchs joués pendant qu'elle est ouverte sont enregistrés.
+
+### L'interface
+
+Double-clique sur `Suivi_RL.pyw` (ou `Lancer_suivi.bat`) : une fenêtre s'ouvre (Chrome sans onglets, sinon Edge, sinon ton navigateur par défaut). Elle se met à jour toute seule :
+
+- **Session :** le ratio en grand, après chaque match, et le score du match en cours.
+- **Par mode :** victoires, défaites, ratio et MMR, pour la session, aujourd'hui, 7 jours ou tout.
+- **MMR estimé :** la courbe par mode classé. Les losanges sont les valeurs que tu as saisies, le pointillé l'estimation après chaque match. Le champ en dessous sert à noter le MMR affiché par le jeu.
+- **Matchs :** la liste, avec les boutons `V`, `D` et `Ignorer` pour corriger un résultat. Clique sur le nom du mode pour voir les joueurs.
+- **Bandeaux en haut :** activer la Stats API, nommer un mode inconnu, choisir ton pseudo si tu n'es pas reconnu.
+
+À la fermeture du jeu, le bilan de la session reste affiché. Une nouvelle session commence à la connexion suivante.
+
+**Fermer la fenêtre arrête le suivi**, quelques secondes plus tard. Rien n'est perdu : les matchs déjà joués restent dans les bilans du jour et de la semaine. Seule la session repart de zéro au prochain lancement. Un match en cours au moment de la fermeture n'est pas enregistré.
+
+La page n'est accessible que depuis ton PC (par défaut `http://127.0.0.1:8770/`). Les messages du suivi vont dans `suivi.log`, à côté de `matchs.json`.
+
+### Le terminal
+
+`Lancer_suivi.bat --console` (ou `python rl_tracker.py --console`) lance le suivi sans interface : tout se passe dans le terminal, comme avant.
 
 - **Au lancement :** bilan du jour et des 7 derniers jours.
 - **Pendant la session :** une ligne par match, et le ratio de la session tout en bas, mis à jour sur place.
@@ -83,7 +105,8 @@ Session : 2V 1D 67 % | 3v3 classé 1V 0D 100 % | 2v2 classé 1V 1D 50 %
 
 | Commande | Effet |
 |---|---|
-| `python rl_tracker.py` | Lance le suivi |
+| `python rl_tracker.py` | Lance le suivi et ouvre l'interface (les messages restent dans ce terminal) |
+| `python rl_tracker.py --console` | Lance le suivi sans interface |
 | `python rl_tracker.py bilan` | Bilan du jour |
 | `python rl_tracker.py bilan hier` | Aussi : `semaine`, `tout`, ou une date comme `2026-12-29` |
 | `python rl_tracker.py mmr 2v2 1114` | Note le MMR affiché par le jeu |
@@ -92,11 +115,11 @@ Session : 2V 1D 67 % | 3v3 classé 1V 0D 100 % | 2v2 classé 1V 1D 50 %
 | `python rl_tracker.py nommer 61 "4v4 classé" --classe` | Nomme un « Mode inconnu #61 » (sans `--classe` pour un mode casual) |
 | `python rl_tracker.py moi "MonPseudo"` | Indique ton pseudo si tu n'es pas reconnu |
 
-Elles marchent aussi quand le suivi tourne. Seule exception : après `moi`, relance le suivi.
+Elles marchent aussi quand le suivi tourne, et l'interface fait la même chose avec ses boutons.
 
 ### MMR
 
-La Stats API ne donne pas le MMR. L'outil l'estime à partir de la dernière valeur saisie avec `mmr`, idéalement entre deux matchs :
+La Stats API ne donne pas le MMR. L'outil l'estime à partir de la dernière valeur saisie (dans l'interface ou avec `mmr`), idéalement entre deux matchs :
 
 - `1114` : valeur exacte, aucun match joué dans ce mode depuis la saisie.
 - `~1133` : estimation.
@@ -117,7 +140,11 @@ L'heure de bascule et le gain par défaut se changent en haut de `rl_tracker.py`
 |---|---|
 | `matchs.json` | Tout l'historique. C'est le seul fichier à sauvegarder ou à copier pour changer de PC. |
 | `matchs.json.bak` | Version précédente, avant le dernier enregistrement |
-| `matchs.lock` | Empêche deux suivis de tourner en même temps, à laisser en place |
+| `matchs.lock` | Empêche deux suivis de tourner en même temps, à laisser en place. Contient le numéro du processus et le port de l'interface. |
+| `matchs.tmp` | Fichier temporaire pendant un enregistrement |
+| `suivi.log` | Messages du suivi lancé sans terminal (`suivi.log.1` : les plus anciens) |
+
+Ces fichiers contiennent les pseudos et identifiants des joueurs croisés : ils sont exclus de git (`.gitignore`).
 
 Pour mettre l'outil à jour, remplace `rl_tracker.py` et garde `matchs.json`.
 
@@ -130,10 +157,19 @@ Relance le jeu après avoir activé la Stats API. Une mise à jour du jeu peut l
 Utilise la commande `moi` avec ton pseudo en jeu. Les matchs déjà enregistrés sont complétés.
 
 **« Le suivi tourne déjà »**
-Appuie sur `F` dans les 10 secondes pour remplacer l'ancien suivi. Sinon, ferme `python.exe` dans le Gestionnaire des tâches.
+Avec l'interface, relancer l'outil rouvre simplement la fenêtre du suivi en cours. Si l'ancien suivi tourne dans un terminal ou ne répond plus, une boîte propose de le remplacer (en mode `--console` : appuie sur `F` dans les 10 secondes). Sinon, ferme `python.exe` ou `pythonw.exe` dans le Gestionnaire des tâches.
+
+**Rien ne s'ouvre au double-clic**
+Regarde la fin de `suivi.log`. Si le fichier n'existe pas, lance `Lancer_suivi.bat --console` pour voir l'erreur.
+
+**La fenêtre affiche « Suivi arrêté »**
+Le suivi s'est arrêté (voir `suivi.log`). Ferme la fenêtre et relance `Suivi_RL.pyw`.
+
+**Le port 8770 est pris par un autre programme**
+L'outil essaie 8771, 8772... tout seul. Pour en choisir un autre, définis la variable d'environnement `RL_WEB_PORT`.
 
 **« matchs.json est illisible »**
-Remplace-le par `matchs.json.bak`, en le renommant.
+Remplace-le par `matchs.json.bak`, en le renommant. L'outil n'écrit plus dans le fichier tant qu'il est illisible : avec l'interface, le suivi continue et garde les nouveaux matchs en mémoire, puis les enregistre dès que le fichier est réparé.
 
 **Le jeu ne démarre plus depuis Steam**
 Vide les options de lancement et utilise le démarrage avec Windows.
@@ -142,6 +178,14 @@ Vide les options de lancement et utilise le démarrage avec Windows.
 
 - Les numéros de mode ne sont pas documentés par Psyonix : un nom peut manquer ou être faux. La commande `nommer` le corrige.
 - Le comportement en cas d'abandon (forfait) n'est pas documenté. Si un résultat est faux, utilise `corriger`.
+
+## Tests
+
+```
+python -m unittest discover -s tests -v
+```
+
+Un faux serveur TCP rejoue des matchs (victoire, défaite, match quitté, quitté puis rejoint, coupure entre deux matchs, mode inconnu...). Les tests travaillent dans un dossier temporaire grâce aux variables `RL_DB` (fichier de données) et `RL_PORT` (port de la Stats API) : `matchs.json` n'est jamais touché.
 
 ## Désinstallation
 

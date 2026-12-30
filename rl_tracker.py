@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Suivi victoires/defaites Rocket League, base sur la Stats API officielle.
 
-  python rl_tracker.py                    lance le suivi (a laisser tourner)
+  python rl_tracker.py                    lance le suivi et ouvre l'interface
+  python rl_tracker.py --console          lance le suivi dans le terminal seulement
   python rl_tracker.py bilan [jour|hier|semaine|tout|AAAA-MM-JJ]
   python rl_tracker.py mmr 2v2 1114       note le MMR affiche par le jeu (sans argument : liste)
   python rl_tracker.py corriger V|D|ignorer   corrige le dernier match
@@ -11,17 +12,24 @@
 Donnees : matchs.json, a cote de ce script. Python 3.9+, aucune dependance.
 """
 import codecs
+import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
+import threading
 import time
+import webbrowser
 from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 try:
     import msvcrt
@@ -29,11 +37,16 @@ try:
 except ImportError:
     msvcrt = winreg = None
 
-DB_PATH = Path(os.environ.get("RL_DB") or Path(__file__).resolve().parent / "matchs.json")
+ICI = Path(__file__).resolve().parent
+DB_PATH = Path(os.environ.get("RL_DB") or ICI / "matchs.json")
 HOST, PORT = "127.0.0.1", int(os.environ.get("RL_PORT", 49123))
+# hors de la plage dynamique de Windows (49152+), ou un autre programme peut deja ecouter
+WEB_PORT = int(os.environ.get("RL_WEB_PORT", 8770))
+PAGE = ICI / "interface.html"
 MMR_PAR_MATCH = 9.5   # par defaut, tant que les MMR saisis ne permettent pas de le mesurer
 HEURE_BASCULE = 5     # un match joue a 1h du matin compte pour la veille
 STEAM64_BASE = 76561197960265728
+MATCHS_ENVOYES = 300  # matchs les plus recents montres dans l'interface
 
 # id -> (nom, classe). IDs connus de la communaute, non documentes par Psyonix.
 MODES = {
@@ -46,44 +59,139 @@ MODES = {
 }
 
 
+def maintenant():
+    return datetime.now().isoformat(timespec="seconds")
+
+
 # ---------- stockage ----------
+class Illisible(Exception):
+    """matchs.json ne se lit pas : on n'y touche plus tant qu'il n'est pas repare."""
+
+
 class Store:
+    """Historique partage entre le suivi, l'interface web et les commandes du terminal.
+
+    Chaque modification relit d'abord le fichier (une autre fenetre a pu le changer),
+    puis l'ecrit. Le verrou protege les acces depuis les fils de l'interface.
+    """
     def __init__(self, path=DB_PATH):
         self.path = Path(path)
-        self.data = {"joueur": None, "modes": {}, "mmr": [], "matchs": []}
-        self.load()
+        self.lock = threading.RLock()
+        self.data = self._vide()
+        self.erreur = None        # message si le fichier est illisible
+        self.en_attente = []      # matchs termines pendant que le fichier etait illisible
+        self.generation = 0       # change a chaque lecture ou ecriture
+        self._vu = None
+        try:
+            self.load()
+        except Illisible:
+            pass  # self.erreur est rempli : a l'appelant de decider
+
+    @staticmethod
+    def _vide():
+        return {"joueur": None, "modes": {}, "mmr": [], "matchs": []}
+
+    def _signature(self):
+        try:
+            st = self.path.stat()
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
 
     def load(self):
-        if self.path.exists():
+        """Relit le fichier. S'il est illisible, garde les donnees en memoire et leve Illisible."""
+        with self.lock:
+            sig = self._signature()
+            if not self.path.exists():
+                self._vu, self.erreur = sig, None  # fichier supprime : on repart des donnees en memoire
+                return
+            for essai in range(10):
+                try:
+                    txt = self.path.read_text(encoding="utf-8-sig")
+                    break
+                except PermissionError:  # Windows : remplacement en cours par une autre fenetre
+                    if essai == 9:
+                        raise
+                    time.sleep(0.2)
             try:
-                self.data.update(json.loads(self.path.read_text(encoding="utf-8-sig")))
+                lu = json.loads(txt)
+                if not isinstance(lu, dict):
+                    raise ValueError("le contenu n'est pas un objet JSON")
             except ValueError as e:
-                sys.exit(f"{self.path.name} est illisible ({e}).\n"
-                         f"Corrige-le, ou remplace-le par {self.path.name}.bak. Rien n'a été modifié.")
+                self._vu = sig
+                self.erreur = (f"{self.path.name} est illisible ({e}).\n"
+                               f"Corrige-le, ou remplace-le par {self.path.name}.bak. Rien n'a été modifié.")
+                raise Illisible(self.erreur) from None
+            data = self._vide()
+            data.update(lu)
+            self.data, self.erreur, self._vu = data, None, sig
+            self.generation += 1
+
+    def recharger_si_modifie(self):
+        """Relit le fichier s'il a change depuis la derniere lecture. False s'il est illisible."""
+        with self.lock:
+            if self._signature() != self._vu:
+                try:
+                    self.load()
+                except Illisible:
+                    return False
+                if self.en_attente:
+                    self._vider_attente()
+                    self.save()
+            return self.erreur is None
 
     def save(self):
         """Ecriture atomique : un plantage ne peut pas laisser un fichier a moitie ecrit."""
-        tmp = self.path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        if self.path.exists():
-            shutil.copy2(self.path, str(self.path) + ".bak")
-        for essai in range(10):
-            try:
-                os.replace(tmp, self.path)
-                return
-            except PermissionError:  # Windows : fichier ouvert ailleurs un instant
-                if essai == 9:
-                    raise
-                time.sleep(0.3)
+        with self.lock:
+            if self.erreur:
+                raise Illisible(self.erreur)  # ne jamais ecraser un fichier qu'on n'a pas pu lire
+            tmp = self.path.with_suffix(".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            if self.path.exists():
+                shutil.copy2(self.path, str(self.path) + ".bak")
+            for essai in range(10):
+                try:
+                    os.replace(tmp, self.path)
+                    break
+                except PermissionError:  # Windows : fichier ouvert ailleurs un instant
+                    if essai == 9:
+                        raise
+                    time.sleep(0.3)
+            self._vu = self._signature()
+            self.generation += 1
+
+    def _modifier(self, fn):
+        """Relit, applique fn(data), enregistre. Leve Illisible sans rien ecrire."""
+        with self.lock:
+            self.load()
+            if self.erreur:
+                raise Illisible(self.erreur)
+            self._vider_attente()
+            res = fn(self.data)
+            self.save()
+            return res
 
     def mode(self, pid):
         m = self.data["modes"].get(str(pid))
         if m:
             return m["nom"], m["classe"]
         return MODES.get(pid, (f"Mode inconnu #{pid}", False))
+
+    def modes_inconnus(self):
+        """{id: nombre de matchs} des modes ni connus ni nommes."""
+        n = {}
+        for m in self.data["matchs"]:
+            pid = m.get("mode")
+            if isinstance(pid, int) and pid not in MODES and str(pid) not in self.data["modes"]:
+                n[pid] = n.get(pid, 0) + 1
+        return n
+
+    def modes_classes(self):
+        ids = set(MODES) | {int(k) for k in self.data["modes"] if k.lstrip("-").isdigit()}
+        return sorted(i for i in ids if self.mode(i)[1])
 
     def net(self, mode, apres, avant="9999"):
         """Victoires moins defaites (match quitte = defaite) entre deux dates."""
@@ -111,16 +219,30 @@ class Store:
         val = last["valeur"] + self.net(mode, last["date"]) * self.gain(mode)[0]
         return f"{'~' if joue else ''}{val:.0f}"
 
+    def courbe(self, mode):
+        """Points du MMR : valeurs saisies, puis estimation apres chaque match."""
+        g = self.gain(mode)[0]
+        evts = sorted([(e["date"], 0, e) for e in self.data["mmr"] if e["mode"] == mode]
+                      + [(m["date"], 1, m) for m in self.data["matchs"]
+                         if m["mode"] == mode and m["resultat"] in ("V", "D", "Q")], key=lambda x: (x[0], x[1]))
+        pts, val = [], None
+        for date, saisie, x in evts:
+            if saisie == 0:
+                val = x["valeur"]
+                pts.append({"t": date, "v": val, "saisi": True})
+            elif val is not None:
+                val += g if x["resultat"] == "V" else -g
+                pts.append({"t": date, "v": round(val, 1), "saisi": False, "r": x["resultat"]})
+        return pts
+
     def find_mode(self, txt):
         """'2v2', '2v2 classe', 'hoops' ou un identifiant -> id d'un mode classe."""
-        ids = set(MODES) | {int(k) for k in self.data["modes"]}
-        ok = [i for i in ids if self.mode(i)[1]
-              and (txt == str(i) or self.mode(i)[0].lower().startswith(txt.lower()))]
+        ok = [i for i in self.modes_classes()
+              if txt == str(i) or self.mode(i)[0].lower().startswith(txt.lower())]
         return ok[0] if len(ok) == 1 else None
 
-    def add(self, match):
-        """Ajoute un match. Un match quitte puis rejoint est complete, pas duplique."""
-        self.load()  # reprend une correction faite entre-temps depuis une autre fenetre
+    # --- modifications, communes au terminal et a l'interface ---
+    def _fusion(self, match):
         for old in self.data["matchs"][-5:]:  # deja note a l'instant par un autre suivi
             ecart = datetime.fromisoformat(match["date"]) - datetime.fromisoformat(old["date"])
             if old["guid"] == match["guid"] and old["resultat"] != "Q" and ecart < timedelta(seconds=30):
@@ -131,15 +253,91 @@ class Store:
                 break
         else:
             self.data["matchs"].append(match)
-        self.save()
+
+    def _vider_attente(self):
+        for m in self.en_attente:
+            self._fusion(m)
+        self.en_attente = []
+
+    def add(self, match):
+        """Ajoute un match. Un match quitte puis rejoint est complete, pas duplique.
+
+        Si le fichier est illisible, le match est garde en memoire (False) et sera
+        enregistre des que le fichier sera repare.
+        """
+        with self.lock:
+            try:
+                self._modifier(lambda d: self._fusion(match))
+                return True
+            except Illisible:
+                self.en_attente.append(match)
+                return False
+
+    def saisir_mmr(self, mode, valeur):
+        """Note le MMR affiche par le jeu. Retourne l'estimation d'avant ('' si aucune)."""
+        if self.mode(mode)[0].startswith("Mode inconnu") or not self.mode(mode)[1]:
+            raise ValueError("Ce mode n'est pas un mode classé.")
+        valeur = int(valeur)
+        if not 0 <= valeur <= 5000:
+            raise ValueError("Le MMR doit être compris entre 0 et 5000.")
+
+        def f(d):
+            avant = self.mmr(mode)
+            d["mmr"].append({"date": maintenant(), "mode": mode, "valeur": valeur})
+            return avant
+        return self._modifier(f)
+
+    def corriger(self, resultat, index=-1, guid=None):
+        """Change le resultat d'un match (le dernier par defaut) : V, D ou X (ignore)."""
+        resultat = {"IGNORER": "X", "IGNORÉ": "X"}.get(str(resultat).upper(), str(resultat).upper())
+        if resultat not in ("V", "D", "X"):
+            raise ValueError("Résultat attendu : V, D ou ignorer.")
+
+        def f(d):
+            ms = d["matchs"]
+            if not ms:
+                raise LookupError("Aucun match.")
+            if not -len(ms) <= index < len(ms):
+                raise LookupError("Ce match n'existe plus.")
+            m = ms[index]
+            if guid is not None and m["guid"] != guid:
+                raise LookupError("La liste a changé entre-temps : réessaie.")
+            m["resultat"] = resultat
+            return m
+        return self._modifier(f)
+
+    def nommer(self, pid, nom, classe):
+        nom = str(nom).strip()
+        if not nom or len(nom) > 40:
+            raise ValueError("Le nom doit faire entre 1 et 40 caractères.")
+
+        def f(d):
+            d["modes"][str(int(pid))] = {"nom": nom, "classe": bool(classe)}
+        self._modifier(f)
+
+    def definir_joueur(self, pseudo):
+        """Enregistre le pseudo et complete les matchs non reconnus. Retourne leur nombre."""
+        pseudo = str(pseudo).strip()
+        if not pseudo or len(pseudo) > 64:
+            raise ValueError("Pseudo vide ou trop long.")
+
+        def f(d):
+            d["joueur"] = pseudo
+            n = 0
+            for m in d["matchs"]:
+                me = find_me(m["joueurs"], [pseudo]) if m["resultat"] == "?" else None
+                if me and m.get("vainqueur") in (0, 1):
+                    m["resultat"], n = ("V" if me["equipe"] == m["vainqueur"] else "D"), n + 1
+            return n
+        return self._modifier(f)
 
 
 # ---------- Steam / configuration du jeu ----------
-def reg(path, name):
+def reg(path, name, root=None):
     if not winreg:
         return None
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+        with winreg.OpenKey(root or winreg.HKEY_CURRENT_USER, path) as k:
             return winreg.QueryValueEx(k, name)[0]
     except OSError:
         return None
@@ -213,27 +411,49 @@ def patch_ini(text):
     return nl.join(lines) + nl if changed else text
 
 
-def check_config():
-    folder = find_game()
+def etat_stats_api(folder=None):
+    """'introuvable', None si la Stats API est deja activee, sinon le fichier .ini a modifier."""
+    folder = folder or find_game()
     if not folder:
-        print("Installation Steam de Rocket League introuvable : configuration à faire à la main.")
-        return
+        return "introuvable"
     ini = folder / "TAStatsAPI.ini"
     if not ini.exists():
         ini = folder / "DefaultStatsAPI.ini"
-    raw = ini.read_bytes() if ini.exists() else b""
+    try:
+        raw = ini.read_bytes() if ini.exists() else b""
+    except OSError:
+        return None  # illisible : on ne propose pas d'y toucher
     enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig" if raw[:3] == b"\xef\xbb\xbf" else "latin-1"
     old = raw.decode(enc)
-    new = patch_ini(old)
-    if new == old:
+    return None if patch_ini(old) == old else ini
+
+
+def activer_stats_api(ini):
+    """Active la Stats API dans ce fichier, apres en avoir fait une copie .bak. Leve OSError."""
+    ini = Path(ini)
+    raw = ini.read_bytes() if ini.exists() else b""
+    enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig" if raw[:3] == b"\xef\xbb\xbf" else "latin-1"
+    if ini.exists() and not Path(str(ini) + ".bak").exists():
+        shutil.copy2(ini, str(ini) + ".bak")
+    ini.write_bytes(patch_ini(raw.decode(enc)).encode(enc))
+
+
+def check_config():
+    """Version terminal : propose d'activer la Stats API."""
+    ini = etat_stats_api()
+    if ini == "introuvable":
+        print("Installation Steam de Rocket League introuvable : configuration à faire à la main.")
+    if not isinstance(ini, Path):
         return
     print(f"La Stats API n'est pas activée dans :\n  {ini}")
-    if input("L'activer maintenant ? (une copie .bak est faite) [o/n] ").strip().lower() not in ("o", "oui", "y"):
+    try:
+        rep = input("L'activer maintenant ? (une copie .bak est faite) [o/n] ")
+    except (EOFError, RuntimeError):  # lance sans terminal
+        return
+    if rep.strip().lower() not in ("o", "oui", "y"):
         return
     try:
-        if ini.exists() and not Path(str(ini) + ".bak").exists():
-            shutil.copy2(ini, str(ini) + ".bak")
-        ini.write_bytes(new.encode(enc))
+        activer_stats_api(ini)
         print("C'est fait. Si Rocket League est ouvert, relance-le.")
     except OSError as e:
         print(f"Écriture impossible ({e}). Relance ce script en administrateur.")
@@ -269,6 +489,8 @@ class Frames:
                 self.buf = self.buf[i:] if len(self.buf) < 2_000_000 else ""
                 return
             self.buf = self.buf[end:]
+            if not isinstance(obj, dict):
+                continue
             data = obj.get("Data") or {}
             if isinstance(data, str):
                 try:
@@ -284,17 +506,26 @@ def find_me(players, ident):
     ids = [str(i).lower() for i in ident if i]
     for i in ids:
         for p in players:
-            if i in (p["id"].lower(), p["nom"].lower()):
+            if i in (str(p["id"]).lower(), str(p["nom"]).lower()):
                 return p
     return None
 
 
 class Tracker:
     def __init__(self, store, ident, log=print):
+        """ident : liste de pseudos/identifiants, ou fonction qui la renvoie (relue a chaque match)."""
         self.store, self.ident, self.log = store, ident, log
         self.cur = None
+        self.lock = threading.Lock()  # l'interface lit le match en cours depuis un autre fil
+
+    def identite(self):
+        return self.ident() if callable(self.ident) else self.ident
 
     def handle(self, ev, d):
+        with self.lock:
+            self._handle(ev, d)
+
+    def _handle(self, ev, d):
         guid = d.get("MatchGuid")
         if not guid:
             return
@@ -308,7 +539,8 @@ class Tracker:
             if ev == "MatchDestroyed":
                 return
             c = self.cur = {"guid": guid, "started": False, "ended": False, "mode": None,
-                            "score": [0, 0], "joueurs": {}, "vainqueur": None}
+                            "score": [0, 0], "joueurs": {}, "vainqueur": None, "temps": None,
+                            "prolongation": False}
         if c["ended"]:
             if ev == "MatchDestroyed":
                 self.cur = None
@@ -327,6 +559,9 @@ class Tracker:
         g = d.get("Game") or {}
         if g.get("PlaylistId") is not None:
             c["mode"] = g["PlaylistId"]
+        if isinstance(g.get("TimeSeconds"), (int, float)):
+            c["temps"] = g["TimeSeconds"]
+        c["prolongation"] = bool(g.get("bOvertime"))
         for t in g.get("Teams") or []:
             if t.get("TeamNum") in (0, 1):
                 c["score"][t["TeamNum"]] = t.get("Score", 0)
@@ -354,19 +589,37 @@ class Tracker:
                 self.finish(None)
         self.cur = None
 
+    def en_cours(self):
+        """Match en cours, vu par le joueur : {mode, nom, moi, eux, reconnu, temps, prolongation}."""
+        with self.lock:
+            c = self.cur
+            if not c or c["ended"]:
+                return None
+            players = list(c["joueurs"].values())
+            score, mode = list(c["score"]), c["mode"]
+            temps, prolong = c["temps"], c["prolongation"]
+        me = find_me(players, self.identite())
+        a, b = score if not me or me["equipe"] == 0 else score[::-1]
+        return {"mode": mode, "nom": self.store.mode(mode)[0] if mode is not None else "Match",
+                "moi": a, "eux": b, "reconnu": me is not None, "temps": temps, "prolongation": prolong}
+
     def finish(self, winner):
         c = self.cur
         c["ended"] = True
         players = list(c["joueurs"].values())
-        me = find_me(players, self.ident)
+        me = find_me(players, self.identite())
         res = "Q" if winner is None else "?" if me is None else "V" if me["equipe"] == winner else "D"
-        self.store.add({"guid": c["guid"], "date": datetime.now().isoformat(timespec="seconds"),
-                        "mode": c["mode"], "resultat": res, "vainqueur": winner,
-                        "score": c["score"], "joueurs": players})
+        ok = self.store.add({"guid": c["guid"], "date": maintenant(),
+                             "mode": c["mode"], "resultat": res, "vainqueur": winner,
+                             "score": c["score"], "joueurs": players})
         label = {"V": "VICTOIRE", "D": "DÉFAITE", "Q": "QUITTÉ", "?": "JOUEUR NON RECONNU"}[res]
         a, b = c["score"] if not me or me["equipe"] == 0 else c["score"][::-1]
+        mmr = self.store.mmr(c["mode"])
         self.log(f"{datetime.now():%H:%M}  {self.store.mode(c['mode'])[0]:<18} {label}  {a}-{b}"
-                 + (f"   MMR {self.store.mmr(c['mode'])}" if self.store.mmr(c["mode"]) else ""))
+                 + (f"   MMR {mmr}" if mmr else ""))
+        if not ok:
+            self.log(f"  {self.store.path.name} est illisible : match gardé en mémoire, "
+                     "il sera enregistré dès que le fichier sera réparé.")
         if res == "?":
             self.log("  Joueurs : " + ", ".join(p["nom"] for p in players))
             self.log('  Lance : python rl_tracker.py moi "TonPseudo" (les matchs passés seront complétés)')
@@ -377,10 +630,29 @@ def jour(dt):
     return (dt - timedelta(hours=HEURE_BASCULE)).date()
 
 
+def debut_jour(day):
+    return datetime.combine(day, datetime.min.time()) + timedelta(hours=HEURE_BASCULE)
+
+
 def compte(classe, res):
     """(V, D, quittes). Quitter un match classe compte comme une defaite ; en casual on l'ignore."""
     q = res.count("Q")
     return res.count("V"), res.count("D") + (q if classe else 0), q
+
+
+def bilan(store, matches):
+    """Lignes par mode, le plus joue d'abord."""
+    rows = {}
+    for m in matches:
+        if m["resultat"] in ("V", "D", "Q"):
+            rows.setdefault(m["mode"], []).append(m["resultat"])
+    out = []
+    for mode, r in sorted(rows.items(), key=lambda x: -len(x[1])):
+        nom, classe = store.mode(mode)
+        v, d, q = compte(classe, r)
+        out.append({"mode": mode, "nom": nom, "classe": classe, "v": v, "d": d, "q": q,
+                    "pct": round(100 * v / (v + d)) if v + d else None})
+    return out
 
 
 def ligne_session(store, matches):
@@ -406,6 +678,7 @@ class Console:
     """Affichage avec une derniere ligne reecrite sur place."""
     def __init__(self):
         self.live, self.shown = sys.stdout.isatty(), ""
+        self.lock = threading.Lock()
 
     def clear(self):
         if self.shown:
@@ -413,35 +686,33 @@ class Console:
             self.shown = ""
 
     def log(self, txt=""):
-        self.clear()
-        print(txt, flush=True)
+        with self.lock:
+            self.clear()
+            print(txt, flush=True)
 
     def status(self, txt):
         txt = txt[:max(10, shutil.get_terminal_size().columns - 1)]  # sur 2 lignes, \r ne marcherait plus
-        if self.live and txt != self.shown:
-            self.clear()
-            print(txt, end="", flush=True)
-            self.shown = txt
+        with self.lock:
+            if self.live and txt != self.shown:
+                self.clear()
+                print(txt, end="", flush=True)
+                self.shown = txt
 
 
 def report(store, matches, title, actuel=True):
     out = ["", f"=== {title} ==="]
-    rows = {}
-    for m in matches:
-        if m["resultat"] in ("V", "D", "Q"):
-            rows.setdefault(m["mode"], []).append(m["resultat"])
+    rows = bilan(store, matches)
     if not rows:
         out.append("Aucun match.")
     else:
         out.append(f"{'Mode':<20}{'V':>4}{'D':>4}{'Ratio':>8}{'+/-':>7}{'MMR':>7}".rstrip())
         tv = td = 0
-        for mode, r in sorted(rows.items(), key=lambda x: -len(x[1])):
-            nom, classe = store.mode(mode)
-            v, d, q = compte(classe, r)
+        for r in rows:
+            nom, classe, v, d, q = r["nom"], r["classe"], r["v"], r["d"], r["q"]
             tv, td = tv + v, td + d
-            pct = f"{100 * v / (v + d):.0f} %" if v + d else "-"
-            mmr = f"{(v - d) * store.gain(mode)[0]:+.0f}" if classe else ""
-            now = store.mmr(mode) if classe and actuel else ""
+            pct = f"{r['pct']} %" if v + d else "-"
+            mmr = f"{(v - d) * store.gain(r['mode'])[0]:+.0f}" if classe else ""
+            now = store.mmr(r["mode"]) if classe and actuel else ""
             note = f"   ({q} quitté{'s' if q > 1 else ''}{', compté en D' if classe else ', non compté'})" if q else ""
             out.append(f"{nom:<20}{v:>4}{d:>4}{pct:>8}{mmr:>7}{now:>7}{note}".rstrip())
         if len(rows) > 1 and tv + td:
@@ -472,6 +743,10 @@ def period(store, what):
 
 
 # ---------- une seule instance ----------
+def lock_path():
+    return DB_PATH.with_suffix(".lock")
+
+
 def verrouiller(f):
     """Verrou de fichier, libere par le systeme des que le processus s'arrete, meme brutalement."""
     try:
@@ -486,6 +761,22 @@ def verrouiller(f):
         return False
 
 
+def ecrire_verrou(f, port=None):
+    """Le fichier de verrou contient 'pid' ou 'pid port' (port de l'interface)."""
+    f.seek(0)
+    f.truncate()
+    f.write(f"{os.getpid()}" + (f" {port}" if port else ""))
+    f.flush()
+
+
+def lire_verrou(f):
+    f.seek(0)
+    parts = f.read().split()
+    pid = parts[0] if parts and parts[0].isdigit() else ""
+    port = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+    return pid, port
+
+
 def touche_f(secondes):
     """True si F est presse avant la fin du delai."""
     fin = time.monotonic() + secondes
@@ -496,14 +787,56 @@ def touche_f(secondes):
     return False
 
 
-def instance_unique():
-    f = open(DB_PATH.with_suffix(".lock"), "a+", encoding="ascii")
+def demander(texte):
+    """Question Oui/Non dans une boite Windows (lance sans terminal). False ailleurs."""
+    try:
+        import ctypes
+        return ctypes.windll.user32.MessageBoxW(None, texte, "Suivi Rocket League", 0x4 | 0x20 | 0x40000) == 6
+    except (ImportError, AttributeError, OSError):
+        return False
+
+
+def prevenir(texte):
+    """Message d'erreur dans une boite Windows ; dans le terminal sinon."""
+    print(texte)
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, texte, "Suivi Rocket League", 0x10 | 0x40000)
+    except (ImportError, AttributeError, OSError):
+        pass
+
+
+def interface_vivante(port, pid):
+    """True si l'interface du suivi `pid` repond sur ce port (et pas un autre programme)."""
+    try:
+        cx = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        cx.request("GET", "/api/ping", headers={"Host": f"127.0.0.1:{port}"})
+        r = cx.getresponse()
+        rep = json.loads(r.read() or b"{}") if r.status == 200 else {}
+        cx.close()
+        return rep.get("app") == "rl_tracker" and str(rep.get("pid")) == str(pid)
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
+def instance_unique(console=True, fenetre=True):
+    f = open(lock_path(), "a+", encoding="ascii")
     if not verrouiller(f):
-        f.seek(0)
-        pid = f.read().strip()
+        pid, port = lire_verrou(f)
+        if not console and port and interface_vivante(port, pid):
+            print(f"Le suivi tourne déjà : interface sur http://127.0.0.1:{port}/")
+            if fenetre:
+                ouvrir_fenetre(f"http://127.0.0.1:{port}/")
+            sys.exit(3)
         print(f"Le suivi tourne déjà (processus {pid or 'inconnu'}).")
-        print("Appuie sur F dans les 10 secondes pour l'arrêter et le remplacer par celui-ci.")
-        if not (pid.isdigit() and touche_f(10)):
+        if console:
+            print("Appuie sur F dans les 10 secondes pour l'arrêter et le remplacer par celui-ci.")
+            remplacer = pid.isdigit() and touche_f(10)
+        else:
+            remplacer = pid.isdigit() and demander(
+                "Un suivi tourne déjà, mais sans fenêtre (dans un terminal, ou bloqué).\n\n"
+                "L'arrêter et le remplacer par celui-ci ?")
+        if not remplacer:
             sys.exit(3)
         try:
             os.kill(int(pid), signal.SIGTERM)
@@ -516,75 +849,113 @@ def instance_unique():
         else:
             print("L'ancien suivi ne s'est pas arrêté.")
             sys.exit(1)
-    f.seek(0)
-    f.truncate()
-    f.write(str(os.getpid()))
-    f.flush()
+    ecrire_verrou(f)
     return f
 
 
 # ---------- boucle principale ----------
-def run(store):
-    verrou = instance_unique()  # garder la reference : le verrou vit avec le fichier ouvert
-    check_config()
-    sid, name = steam_identity()
-    print(f"Joueur : {store.data['joueur'] or name or sid or 'non détecté'}")
-    if store.data["matchs"]:
-        for what in ("jour", "semaine"):
-            print(report(store, *period(store, what)))
-        print()
-    print("En attente de Rocket League... (Ctrl+C pour le bilan et quitter)")
-    ui = Console()
-    tracker = Tracker(store, [store.data["joueur"], sid, name], ui.log)
-    session, seen = datetime.now().isoformat(timespec="seconds"), False
+class Suivi:
+    """Connexion au jeu, session en cours, et etat montre par l'interface."""
+    def __init__(self, store, steam=(None, None), ui=None, jeu_ouvert=game_running, pause=2.0):
+        self.store, (self.sid, self.nom_steam) = store, steam
+        self.ui = ui or Console()
+        self.jeu_ouvert, self.pause = jeu_ouvert, pause
+        self.tracker = Tracker(store, self.identite, self.ui.log)
+        self.session, self.session_finie = maintenant(), False
+        self.seen = self.connecte = False
+        self.stop = threading.Event()
+        self.config = None          # Stats API : None (ok), "introuvable" ou chemin du .ini a modifier
+        # arret quand la fenetre est fermee (active seulement quand le suivi a ouvert sa fenetre)
+        self.arret_auto = False
+        self.delai_fermeture = 8.0     # laisse le temps a un rechargement de la page de revenir
+        self.delai_ouverture = 120.0   # la fenetre ne s'est jamais connectee
+        self.delai_silence = 300.0     # Chrome ralentit les fenetres reduites a 1 appel par minute
+        self._depart = time.monotonic()
+        self._page = self._fermee = None
+        self._vu = 0.0
+        self._cache = (None, None)
 
-    vu = [0.0, None]  # dernier controle, date de modification du fichier
+    def identite(self):
+        return [self.store.data["joueur"], self.sid, self.nom_steam]
 
-    def refresh():
-        """Met a jour la ligne de session, y compris apres une correction dans une autre fenetre."""
-        if time.monotonic() - vu[0] < 0.5:
+    def matchs_session(self):
+        return [m for m in self.store.data["matchs"] if m["date"] >= self.session]
+
+    def page_vue(self):
+        t = time.monotonic()
+        if self._fermee is None or t - self._fermee > 1.0:  # pas une reponse partie avant la fermeture
+            self._page, self._fermee = t, None
+
+    def page_fermee(self):
+        self._fermee = time.monotonic()
+
+    def verifier_fenetre(self):
+        """Arrete le suivi si sa fenetre a ete fermee."""
+        if not self.arret_auto or self.stop.is_set():
             return
-        vu[0] = time.monotonic()
+        t, raison = time.monotonic(), None
+        if self._fermee is not None and t - self._fermee > self.delai_fermeture:
+            raison = "Fenêtre fermée : arrêt du suivi."
+        elif self._page is None and t - self._depart > self.delai_ouverture:
+            raison = "La fenêtre ne s'est pas ouverte : arrêt du suivi."
+        elif self._page is not None and t - self._page > self.delai_silence:
+            raison = "Plus de nouvelles de la fenêtre : arrêt du suivi."
+        if raison:
+            self.ui.log(raison)
+            self.stop.set()
+
+    def refresh(self):
+        """Met a jour la ligne de session, y compris apres une correction dans une autre fenetre."""
+        if time.monotonic() - self._vu < 0.5:
+            return
+        self._vu = time.monotonic()
         try:
-            mtime = store.path.stat().st_mtime_ns if store.path.exists() else 0
-            if mtime != vu[1]:
-                store.load()
-                vu[1] = mtime
-        except (OSError, SystemExit):
+            self.store.recharger_si_modifie()
+        except OSError:
             return  # fichier en cours d'edition : on reessaiera
-        ui.status(ligne_session(store, [m for m in store.data["matchs"] if m["date"] >= session]))
+        self.ui.status(ligne_session(self.store, self.matchs_session()))
 
-    def summary():
-        store.load()
-        ms = [m for m in store.data["matchs"] if m["date"] >= session]
+    def summary(self):
+        self.store.recharger_si_modifie()
+        ms = self.matchs_session()
         if ms:
-            ui.log(report(store, ms, "Session"))
-            day, title = period(store, "jour")
+            self.ui.log(report(self.store, ms, "Session"))
+            day, title = period(self.store, "jour")
             if len(day) > len(ms):
-                ui.log(report(store, day, title))
-            ui.log()
+                self.ui.log(report(self.store, day, title))
+            self.ui.log()
 
-    try:
-        while True:
+    def boucle(self):
+        while not self.stop.is_set():
+            self.verifier_fenetre()
+            if self.stop.is_set():
+                break
             try:
                 sock = socket.create_connection((HOST, PORT), timeout=1)
             except OSError:
                 # le socket peut se fermer entre deux matchs : seule la fermeture du jeu clot la session
-                if seen and not game_running():
-                    tracker.quit()
-                    summary()
-                    session, seen = datetime.now().isoformat(timespec="seconds"), False
-                    ui.log("Jeu fermé. En attente de la prochaine session...")
-                if seen:
-                    refresh()
-                time.sleep(2)
+                if self.seen and not self.jeu_ouvert():
+                    with self.tracker.lock:
+                        self.tracker.quit()
+                    self.summary()
+                    # on garde la session affichee : c'est le moment ou on lit le bilan
+                    self.seen, self.session_finie = False, True
+                    self.ui.log("Jeu fermé. Le bilan reste affiché jusqu'à la prochaine session.")
+                if self.seen or self.session_finie:
+                    self.refresh()
+                self.stop.wait(self.pause)
                 continue
-            if not seen:
-                ui.log("Connecté à Rocket League.")
-            seen, frames = True, Frames()
+            if self.session_finie:
+                self.session, self.session_finie = maintenant(), False
+                self.ui.log("Nouvelle session.")
+            if not self.seen:
+                self.ui.log("Connecté à Rocket League.")
+            self.seen = self.connecte = True
+            frames = Frames()
             with sock:
-                while True:
-                    refresh()
+                while not self.stop.is_set():
+                    self.verifier_fenetre()
+                    self.refresh()
                     try:
                         chunk = sock.recv(65536)
                     except socket.timeout:
@@ -594,20 +965,362 @@ def run(store):
                     if not chunk:
                         break
                     for ev, data in frames.feed(chunk):
-                        tracker.handle(ev, data)
-            time.sleep(1)
+                        self.tracker.handle(ev, data)
+            self.connecte = False
+            self.stop.wait(min(1.0, self.pause))
+
+    # --- etat pour l'interface ---
+    def etat(self, deja=None):
+        """Tout ce qu'affiche la page. Si rien n'a change depuis `deja`, juste {inchange}."""
+        en_cours = self.tracker.en_cours()  # hors du verrou du Store : pas d'interblocage
+        with self.store.lock:
+            self.store.recharger_si_modifie()
+            today = jour(datetime.now())
+            cle = (self.store.generation, self.session, today)
+            if self._cache[0] != cle:
+                self._cache = (cle, self._donnees(today))
+            donnees = self._cache[1]
+            direct = {"connecte": self.connecte, "jeu": self.seen, "session_finie": self.session_finie,
+                      "en_cours": en_cours, "erreur": self.store.erreur,
+                      "config": None if self.config is None else
+                      "introuvable" if self.config == "introuvable" else str(self.config),
+                      "en_attente": len(self.store.en_attente)}
+        h = hashlib.md5(json.dumps([cle, direct], default=str).encode()).hexdigest()[:16]
+        if deja == h:
+            return {"inchange": True, "h": h}
+        return {"h": h, **direct, **donnees}
+
+    def _donnees(self, today):
+        s = self.store
+        ms = s.data["matchs"]
+        debuts = {"session": self.session,
+                  "jour": debut_jour(today).isoformat(timespec="seconds"),
+                  "semaine": debut_jour(today - timedelta(days=6)).isoformat(timespec="seconds"),
+                  "tout": ""}
+        tableaux = {}
+        for p, debut in debuts.items():
+            rows = bilan(s, [m for m in ms if m["date"] >= debut])
+            for r in rows:
+                r["pm"] = round((r["v"] - r["d"]) * s.gain(r["mode"])[0]) if r["classe"] else None
+                r["mmr"] = s.mmr(r["mode"]) if r["classe"] else ""
+            tableaux[p] = rows
+        ident = self.identite()
+        liste = []
+        for i in range(len(ms) - 1, max(-1, len(ms) - 1 - MATCHS_ENVOYES), -1):
+            m = ms[i]
+            joueurs = m.get("joueurs") or []
+            me = find_me(joueurs, ident)
+            sc = list(m.get("score") or [0, 0])
+            a, b = sc if not me or me["equipe"] == 0 else sc[::-1]
+            liste.append({"i": i, "guid": m["guid"], "date": m["date"], "nom": s.mode(m["mode"])[0],
+                          "classe": s.mode(m["mode"])[1], "res": m["resultat"], "moi": a, "eux": b,
+                          "reconnu": me is not None,
+                          "joueurs": [{"nom": p["nom"], "equipe": p["equipe"], "buts": p.get("buts", 0),
+                                       "moi": p is me} for p in joueurs]})
+        courbes = []
+        for mode in sorted({e["mode"] for e in s.data["mmr"]}):
+            g, mesure = s.gain(mode)
+            courbes.append({"mode": mode, "nom": s.mode(mode)[0], "gain": round(g, 1), "mesure": mesure,
+                            "actuel": s.mmr(mode), "points": s.courbe(mode)})
+        candidats = {}
+        for m in ms:
+            if m["resultat"] == "?":
+                for p in m.get("joueurs") or []:
+                    if not str(p.get("id", "")).startswith("bot:") and p.get("id") not in ("", "0"):
+                        candidats[p["nom"]] = candidats.get(p["nom"], 0) + 1
+        nom = s.data["joueur"] or self.nom_steam or self.sid
+        return {
+            "debuts": debuts, "tableaux": tableaux, "matchs": liste, "total_matchs": len(ms),
+            "courbes": courbes,
+            "modes_classes": [{"id": i, "nom": s.mode(i)[0]} for i in s.modes_classes()],
+            "inconnus": [{"id": k, "n": v} for k, v in sorted(s.modes_inconnus().items())],
+            "joueur": {"nom": nom, "saisi": bool(s.data["joueur"])},
+            "non_reconnus": sum(m["resultat"] == "?" for m in ms),
+            "candidats": [{"nom": k, "n": v} for k, v in
+                          sorted(candidats.items(), key=lambda x: (-x[1], x[0].lower()))[:12]],
+        }
+
+    # --- actions de l'interface (memes methodes que les commandes du terminal) ---
+    ACTIONS = ("mmr", "corriger", "nommer", "moi", "activer_api", "fermer")
+
+    def action(self, nom, corps):
+        s = self.store
+        if nom == "mmr":
+            mode = int(corps["mode"])
+            avant = s.saisir_mmr(mode, corps["valeur"])
+            self.ui.log(f"Interface : MMR {s.mode(mode)[0]} = {int(corps['valeur'])}")
+            return "MMR enregistré" + (f" (l'outil estimait {avant})" if avant else "")
+        if nom == "corriger":
+            m = s.corriger(corps["resultat"], int(corps["index"]), corps.get("guid"))
+            self.ui.log(f"Interface : match de {m['date'][11:16]} corrigé en {m['resultat']}")
+            return "Match corrigé"
+        if nom == "nommer":
+            s.nommer(int(corps["id"]), corps["nom"], bool(corps.get("classe")))
+            return "Mode nommé"
+        if nom == "moi":
+            n = s.definir_joueur(corps["pseudo"])
+            self.ui.log(f"Interface : joueur = {s.data['joueur']}, {n} match(s) complété(s)")
+            return f"Joueur enregistré, {n} match(s) complété(s)"
+        if nom == "activer_api":
+            if not isinstance(self.config, Path):
+                return "La Stats API est déjà activée"
+            try:
+                activer_stats_api(self.config)
+            except OSError as e:
+                raise OSError(f"{e}. Lance le suivi en administrateur, ou modifie le fichier à la main (voir README)") from None
+            self.ui.log(f"Stats API activée dans {self.config}")
+            self.config = None
+            return "Stats API activée. Si Rocket League est ouvert, relance-le."
+        if nom == "fermer":
+            self.page_fermee()
+            return "ok"
+        raise ValueError("Action inconnue.")
+
+
+# ---------- interface web ----------
+class Interface(ThreadingHTTPServer):
+    allow_reuse_address = False  # Windows : sinon un second serveur pourrait prendre le meme port
+    daemon_threads = True
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        socketserver.TCPServer.server_bind(self)  # sans getfqdn(), lent sous Windows
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
+
+class Pages(BaseHTTPRequestHandler):
+    server_version = "rl_tracker"
+    CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+           "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; "
+           "frame-ancestors 'none'")
+
+    def log_message(self, *args):
+        pass
+
+    def _hotes(self):
+        port = self.server.server_address[1]
+        return {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    def _autorise(self):
+        """Refuse les pages d'autres sites (Origin) et le DNS rebinding (Host)."""
+        hotes = self._hotes()
+        if self.headers.get("Host", "") not in hotes:
+            return False
+        origin = self.headers.get("Origin")
+        return origin is None or origin in {"http://" + h for h in hotes}
+
+    def _envoyer(self, code, corps, type_="application/json; charset=utf-8"):
+        if not isinstance(corps, bytes):
+            corps = json.dumps(corps, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", type_)
+        self.send_header("Content-Length", str(len(corps)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if type_.startswith("text/html"):
+            self.send_header("Content-Security-Policy", self.CSP)
+        self.end_headers()
+        self.wfile.write(corps)
+
+    def do_GET(self):
+        if not self._autorise():
+            return self._envoyer(403, {"erreur": "Accès refusé."})
+        url = urlsplit(self.path)
+        if url.path in ("/", "/index.html"):
+            try:
+                return self._envoyer(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            except OSError:
+                return self._envoyer(500, {"erreur": f"{PAGE.name} introuvable."})
+        if url.path == "/api/ping":
+            return self._envoyer(200, {"app": "rl_tracker", "pid": os.getpid()})
+        if url.path == "/api/etat":
+            h = (parse_qs(url.query).get("h") or [None])[0]
+            self.server.suivi.page_vue()
+            try:
+                return self._envoyer(200, self.server.suivi.etat(h))
+            except OSError as e:
+                return self._envoyer(503, {"erreur": f"Lecture impossible : {e}"})
+        self._envoyer(404, {"erreur": "Introuvable."})
+
+    def do_POST(self):
+        if not self._autorise():
+            return self._envoyer(403, {"erreur": "Accès refusé."})
+        # exiger du JSON : un formulaire d'un autre site ne peut pas en envoyer sans autorisation CORS
+        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+            return self._envoyer(415, {"erreur": "JSON attendu."})
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = -1
+        if not 0 < n <= 10_000:
+            return self._envoyer(413, {"erreur": "Requête trop grosse ou vide."})
+        try:
+            corps = json.loads(self.rfile.read(n).decode("utf-8"))
+            if not isinstance(corps, dict):
+                raise ValueError
+        except ValueError:
+            return self._envoyer(400, {"erreur": "JSON invalide."})
+        url = urlsplit(self.path)
+        if url.path[5:] not in Suivi.ACTIONS or not url.path.startswith("/api/"):
+            return self._envoyer(404, {"erreur": "Introuvable."})
+        try:
+            msg = self.server.suivi.action(url.path[5:], corps)
+        except Illisible as e:
+            return self._envoyer(409, {"erreur": str(e)})
+        except KeyError as e:
+            return self._envoyer(400, {"erreur": f"Champ manquant : {e.args[0]}"})
+        except LookupError as e:
+            return self._envoyer(409, {"erreur": e.args[0] if e.args else "Introuvable."})
+        except (ValueError, TypeError) as e:
+            return self._envoyer(400, {"erreur": str(e) or "Valeur invalide."})
+        except OSError as e:
+            return self._envoyer(503, {"erreur": f"Écriture impossible : {e}"})
+        self._envoyer(200, {"ok": True, "message": msg})
+
+
+def demarrer_interface(suivi, port=WEB_PORT):
+    """Demarre le serveur web dans un fil. Essaie port, port+1... puis un port libre."""
+    for p in [*range(port, port + 10), 0]:
+        try:
+            srv = Interface(("127.0.0.1", p), Pages)
+        except OSError:
+            continue
+        srv.suivi = suivi
+        threading.Thread(target=srv.serve_forever, daemon=True, name="interface").start()
+        return srv
+    return None
+
+
+def navigateur():
+    """Chemin de Chrome, sinon de Edge, pour une fenetre sans onglets (--app)."""
+    for exe in ("chrome.exe", "msedge.exe"):
+        for root in (getattr(winreg, "HKEY_CURRENT_USER", None), getattr(winreg, "HKEY_LOCAL_MACHINE", None)):
+            if root is not None:
+                p = reg(rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}", "", root)
+                if p and Path(p).is_file():
+                    return p
+    for var, sous in (("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
+                      ("ProgramFiles(x86)", r"Google\Chrome\Application\chrome.exe"),
+                      ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
+                      ("ProgramFiles(x86)", r"Microsoft\Edge\Application\msedge.exe"),
+                      ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe")):
+        if os.environ.get(var) and (Path(os.environ[var]) / sous).is_file():
+            return str(Path(os.environ[var]) / sous)
+    return None
+
+
+def ouvrir_fenetre(url):
+    exe = navigateur()
+    if exe:
+        try:
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            subprocess.Popen([exe, f"--app={url}", "--window-size=1180,900"], creationflags=flags,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except OSError:
+            pass
+    webbrowser.open(url)
+
+
+def run(store, console=True, fenetre=True):
+    verrou = instance_unique(console, fenetre)  # garder la reference : le verrou vit avec le fichier ouvert
+    if console:
+        check_config()
+        config = None
+    else:
+        config = etat_stats_api()  # proposee dans la fenetre : il n'y a pas forcement de terminal
+        if isinstance(config, Path):
+            print(f"La Stats API n'est pas activée dans {config} : voir la fenêtre.")
+    sid, name = steam_identity()
+    print(f"Joueur : {store.data['joueur'] or name or sid or 'non détecté'}")
+    if store.erreur:
+        print(store.erreur)
+        print("Les matchs joués seront gardés en mémoire jusqu'à ce que le fichier soit réparé.")
+    elif store.data["matchs"]:
+        for what in ("jour", "semaine"):
+            print(report(store, *period(store, what)))
+        print()
+    suivi = Suivi(store, (sid, name))
+    suivi.config = config
+    if not console:
+        srv = demarrer_interface(suivi)
+        if srv:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/"
+            ecrire_verrou(verrou, srv.server_address[1])
+            print(f"Interface : {url}")
+            if fenetre:
+                suivi.arret_auto = True  # fermer la fenetre arrete le suivi
+                ouvrir_fenetre(url)
+        elif sys.stdin is None:
+            prevenir("L'interface n'a pas pu démarrer. Lance « Lancer_suivi.bat --console ».")
+            return
+        else:
+            print("Interface impossible à démarrer : suivi dans le terminal seulement.")
+    print("En attente de Rocket League..." + (" (Ctrl+C pour le bilan et quitter)" if console else ""))
+    try:
+        suivi.boucle()
     except KeyboardInterrupt:
-        summary()
+        pass
+    suivi.summary()
+
+
+def ouvrir_journal():
+    """Lance sans terminal (pythonw) : les messages vont dans suivi.log, a cote des donnees."""
+    log = DB_PATH.with_name("suivi.log")
+    try:
+        if log.exists() and log.stat().st_size > 1_000_000:
+            os.replace(log, log.with_name("suivi.log.1"))
+        f = open(log, "a", encoding="utf-8", errors="replace", buffering=1)
+    except OSError:
+        f = open(os.devnull, "w", encoding="utf-8")
+    sys.stdout = sys.stderr = f
+    print(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S} lancement (processus {os.getpid()}) =====")
 
 
 def main(argv):
+    # pythonw (double-clic sur le .pyw, Lancer_suivi.bat) : pas de terminal pour afficher les messages
+    sans_terminal = sys.stdout is None or Path(sys.executable).stem.lower() == "pythonw"
+    if sans_terminal:
+        ouvrir_journal()
+    try:
+        _main(argv)
+    except SystemExit as e:
+        if sans_terminal and e.code not in (None, 0, 3):
+            prevenir(str(e.code) if isinstance(e.code, str) else "Le suivi s'est arrêté : voir suivi.log.")
+        raise
+    except Exception:
+        if not sans_terminal:
+            raise
+        import traceback
+        traceback.print_exc()
+        prevenir("Le suivi s'est arrêté sur une erreur. Les détails sont dans suivi.log.")
+        sys.exit(1)
+
+
+def _main(argv):
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, "reconfigure"):
             s.reconfigure(encoding="utf-8", errors="replace")
+    console, fenetre = "--console" in argv, "--sans-fenetre" not in argv
+    argv = [a for a in argv if a not in ("--console", "--sans-fenetre")]
     store = Store()
     cmd, args = (argv[0], argv[1:]) if argv else ("suivre", [])
+    if store.erreur and (cmd != "suivre" or console):
+        sys.exit(store.erreur)
+    try:
+        commande(store, cmd, args, console, fenetre)
+    except Illisible as e:
+        sys.exit(str(e))
+    except (ValueError, LookupError) as e:
+        sys.exit(e.args[0] if e.args else str(e))
+
+
+def commande(store, cmd, args, console, fenetre):
     if cmd == "suivre":
-        run(store)
+        run(store, console, fenetre)
     elif cmd == "bilan":
         what = args[0] if args else "jour"
         # le MMR actuel n'a pas de sens a cote d'une journee passee
@@ -624,34 +1337,20 @@ def main(argv):
         if mode is None:
             sys.exit(f"Mode classé « {args[0]} » introuvable. Exemples : 1v1, 2v2, 3v3, hoops, rumble. "
                      "Pour un mode inconnu, utilise d'abord « nommer ... --classe ».")
-        avant = store.mmr(mode)
-        store.data["mmr"].append({"date": datetime.now().isoformat(timespec="seconds"),
-                                  "mode": mode, "valeur": int(args[1])})
-        store.save()
+        avant = store.saisir_mmr(mode, int(args[1]))
         g, mesure = store.gain(mode)
         print(f"{store.mode(mode)[0]} : MMR {args[1]} enregistré" + (f" (l'outil estimait {avant})" if avant else ""))
         if mesure:
             print(f"Gain/perte moyen mesuré : {g:.1f} par match.")
     elif cmd == "corriger" and args and args[0].upper() in ("V", "D", "IGNORER"):
-        if not store.data["matchs"]:
-            sys.exit("Aucun match.")
-        m = store.data["matchs"][-1]
-        m["resultat"] = args[0].upper() if len(args[0]) == 1 else "X"
-        store.save()
+        m = store.corriger(args[0])
         print(f"Dernier match ({m['date']}, {store.mode(m['mode'])[0]}) -> {args[0]}")
     elif cmd == "nommer" and len(args) >= 2 and args[0].isdigit():
-        store.data["modes"][args[0]] = {"nom": args[1], "classe": "--classe" in args}
-        store.save()
+        store.nommer(int(args[0]), args[1], "--classe" in args)
         print("Mode enregistré.")
     elif cmd == "moi" and args:
-        store.data["joueur"] = args[0]
-        n = 0
-        for m in store.data["matchs"]:
-            me = find_me(m["joueurs"], [args[0]]) if m["resultat"] == "?" else None
-            if me:
-                m["resultat"], n = ("V" if me["equipe"] == m["vainqueur"] else "D"), n + 1
-        store.save()
-        print(f"Joueur enregistré, {n} match(s) complété(s). Relance le suivi s'il tourne.")
+        n = store.definir_joueur(args[0])
+        print(f"Joueur enregistré, {n} match(s) complété(s).")
     else:
         print(__doc__)
 

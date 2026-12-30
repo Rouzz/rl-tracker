@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suivi Rocket League</title>
+<style>
+:root {
+  color-scheme: dark;
+  --fond: #0a0e15;
+  --panneau: #111826;
+  --panneau-2: #172133;
+  --trait: #243149;
+  --grille: #1d2840;
+  --texte: #e8eef7;
+  --texte-2: #9aa8bc;
+  --texte-3: #6f7d93;
+  --victoire: #3d8bff;
+  --defaite: #e8700f;
+  --neutre: #8a96a8;
+  --courbe: #c9d4e5;
+  --encre-sur-couleur: #0a0e15;
+  --alerte: #f2c14e;
+  --rayon: 6px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--fond); color: var(--texte); }
+body {
+  font: 15px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif;
+  min-height: 100vh;
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--courbe); outline-offset: 2px; }
+.num { font-variant-numeric: tabular-nums; }
+.discret { color: var(--texte-2); }
+.petit { font-size: 13px; }
+.cache { display: none !important; }
+
+/* ---- bandeau ---- */
+header {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 12px 24px; border-bottom: 1px solid var(--trait);
+  background: linear-gradient(90deg, rgba(61,139,255,.10), transparent 40%, transparent 60%, rgba(232,112,15,.10));
+}
+.marque { font-weight: 700; letter-spacing: .14em; text-transform: uppercase; font-size: 14px; }
+.marque span { color: var(--texte-2); font-weight: 600; }
+.pastille {
+  display: inline-flex; align-items: center; gap: 8px; padding: 3px 12px;
+  border: 1px solid var(--trait); border-radius: 999px; font-size: 13px; color: var(--texte-2);
+}
+.pastille i { width: 8px; height: 8px; border-radius: 50%; background: var(--texte-3); }
+.pastille.ok i { background: #3ccf7a; box-shadow: 0 0 0 3px rgba(60,207,122,.18); }
+.pastille.ok { color: var(--texte); }
+.pastille.arret i { background: var(--alerte); }
+#joueur { margin-left: auto; font-size: 13px; }
+
+/* ---- grille ---- */
+main {
+  display: grid; gap: 20px; padding: 20px 24px 40px;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  grid-template-areas: "hero modes" "mmr matchs";
+  align-items: start;
+}
+@media (max-width: 1000px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "hero" "modes" "mmr" "matchs"; padding: 16px; }
+}
+section {
+  background: var(--panneau); border: 1px solid var(--trait); border-radius: var(--rayon);
+  padding: 18px 20px; min-width: 0;
+}
+h2 {
+  margin: 0 0 14px; font-size: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
+  color: var(--texte-2); display: flex; align-items: center; gap: 10px;
+}
+h2::before { content: ""; width: 14px; height: 4px; background: var(--courbe); transform: skewX(-30deg); }
+.titre-ligne { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.titre-ligne h2 { margin-bottom: 14px; }
+
+/* ---- alertes ---- */
+#alertes { padding: 0 24px; display: grid; gap: 10px; }
+#alertes:not(:empty) { padding-top: 16px; }
+.alerte {
+  border: 1px solid var(--trait); border-left: 4px solid var(--alerte); border-radius: var(--rayon);
+  background: var(--panneau); padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
+}
+.alerte strong { font-weight: 600; }
+.alerte .texte { flex: 1 1 280px; white-space: pre-line; }
+.alerte form, .ligne-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input[type=text], input[type=number], select {
+  background: var(--panneau-2); border: 1px solid var(--trait); border-radius: 4px; padding: 6px 10px; min-width: 0;
+}
+input[type=number] { width: 110px; }
+.bouton {
+  background: var(--panneau-2); border: 1px solid var(--trait); border-radius: 4px; padding: 6px 14px; font-weight: 600;
+}
+.bouton:hover { border-color: var(--courbe); }
+.bouton.principal { background: var(--courbe); color: var(--encre-sur-couleur); border-color: var(--courbe); }
+
+/* ---- session ---- */
+#hero { grid-area: hero; position: relative; overflow: hidden; }
+.etat-session { font-size: 13px; color: var(--texte-2); }
+.ratio { display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; margin: 4px 0 14px; }
+.ratio .pct { font-size: 96px; line-height: .95; font-weight: 700; letter-spacing: -.03em; }
+.ratio .pct.vide { font-size: 56px; color: var(--texte-3); }
+.ratio .pct small { font-size: 44px; font-weight: 600; color: var(--texte-2); margin-left: 4px; }
+.ratio .vd { font-size: 22px; font-weight: 600; display: flex; gap: 14px; }
+.vd .v, .vd .d { display: inline-flex; align-items: center; gap: 8px; }
+.cle { width: 12px; height: 12px; border-radius: 3px; display: inline-block; flex: none; }
+.cle.v { background: var(--victoire); }
+.cle.d { background: var(--defaite); }
+.segments { display: flex; gap: 2px; height: 28px; margin-bottom: 14px; }
+.segments div {
+  border-radius: 4px; display: flex; align-items: center; padding: 0 10px; min-width: 0;
+  color: var(--encre-sur-couleur); font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden;
+}
+.segments .v { background: var(--victoire); }
+.segments .d { background: var(--defaite); justify-content: flex-end; }
+.segments .vide { background: var(--panneau-2); color: var(--texte-3); flex: 1; justify-content: center; font-weight: 500; }
+.puces { display: flex; flex-wrap: wrap; gap: 8px; }
+.puce {
+  background: var(--panneau-2); border: 1px solid var(--trait); border-radius: 4px; padding: 4px 10px; font-size: 13px;
+  display: inline-flex; gap: 8px; align-items: center;
+}
+.puce b { font-weight: 600; }
+
+/* ---- match en cours : tableau de score ---- */
+.direct { margin-top: 18px; border-top: 1px solid var(--trait); padding-top: 16px; }
+.direct .entete { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--texte-2); display: flex; gap: 10px; align-items: center; }
+.direct .entete .rouge { width: 8px; height: 8px; border-radius: 50%; background: #ff4d5e; animation: clignote 1.6s infinite; }
+@keyframes clignote { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .direct .entete .rouge { animation: none; } }
+.tableau-score { display: grid; grid-template-columns: 1fr auto auto auto 1fr; align-items: center; gap: 0; margin-top: 10px; }
+.tableau-score .equipe { font-size: 13px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; padding: 0 14px; color: var(--texte-2); }
+.tableau-score .equipe.g { text-align: right; }
+.tableau-score .score {
+  font-size: 44px; font-weight: 700; min-width: 76px; text-align: center; padding: 2px 10px; background: var(--panneau-2);
+}
+.tableau-score .score.a { clip-path: polygon(14px 0, 100% 0, 100% 100%, 0 100%); border-left: 0; }
+.tableau-score .score.b { clip-path: polygon(0 0, 100% 0, calc(100% - 14px) 100%, 0 100%); }
+.tableau-score .horloge { font-size: 18px; font-weight: 600; padding: 0 14px; background: var(--fond); align-self: stretch; display: flex; align-items: center; }
+
+/* ---- segments de periode ---- */
+.onglets { display: inline-flex; border: 1px solid var(--trait); border-radius: 4px; overflow: hidden; }
+.onglets button { background: transparent; border: 0; padding: 5px 12px; font-size: 13px; color: var(--texte-2); }
+.onglets button + button { border-left: 1px solid var(--trait); }
+.onglets button[aria-pressed=true] { background: var(--courbe); color: var(--encre-sur-couleur); font-weight: 600; }
+
+/* ---- tableau par mode ---- */
+#modes { grid-area: modes; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: right; font-size: 12px; font-weight: 600; color: var(--texte-2); text-transform: uppercase; letter-spacing: .08em; padding: 0 8px 8px; border-bottom: 1px solid var(--trait); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+td { text-align: right; padding: 9px 8px; border-bottom: 1px solid var(--grille); font-variant-numeric: tabular-nums; }
+tr.total td { border-bottom: 0; font-weight: 700; }
+td .note { display: block; font-size: 12px; color: var(--texte-2); }
+td.ratio-cel { width: 150px; }
+.mini { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.mini .barre { display: flex; gap: 2px; width: 70px; height: 8px; }
+.mini .barre i { border-radius: 4px; }
+.mini .barre .v { background: var(--victoire); }
+.mini .barre .d { background: var(--defaite); }
+.vide-msg { color: var(--texte-2); padding: 18px 0 6px; }
+
+/* ---- MMR ---- */
+#mmr { grid-area: mmr; }
+#graphe { position: relative; }
+#graphe svg { display: block; width: 100%; height: 260px; overflow: visible; }
+.axe text { fill: var(--texte-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.legende { display: flex; gap: 18px; font-size: 13px; color: var(--texte-2); margin: 6px 0 14px; flex-wrap: wrap; }
+.legende span { display: inline-flex; align-items: center; gap: 6px; }
+.infobulle {
+  position: absolute; pointer-events: none; background: var(--panneau-2); border: 1px solid var(--trait);
+  border-radius: 4px; padding: 6px 10px; font-size: 13px; white-space: nowrap; transform: translate(-50%, -110%);
+}
+.saisie-mmr { border-top: 1px solid var(--trait); padding-top: 14px; margin-top: 4px; }
+.saisie-mmr label { font-size: 13px; color: var(--texte-2); }
+details summary { cursor: pointer; color: var(--texte-2); font-size: 13px; margin-top: 12px; }
+details table { margin-top: 8px; font-size: 13px; }
+
+/* ---- liste des matchs ---- */
+#matchs { grid-area: matchs; }
+.jour { font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--texte-2); padding: 14px 0 6px; border-bottom: 1px solid var(--trait); }
+.jour:first-child { padding-top: 0; }
+.match { display: grid; grid-template-columns: 46px 104px minmax(0, 1fr) 64px auto; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--grille); }
+.match .heure { color: var(--texte-2); font-variant-numeric: tabular-nums; font-size: 13px; }
+.match .mode { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.match .sc { font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
+.res {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; letter-spacing: .06em;
+  text-transform: uppercase; padding: 3px 8px; border-radius: 4px; width: 104px;
+}
+.res b { width: 18px; height: 18px; border-radius: 3px; display: inline-grid; place-items: center; font-size: 12px; }
+.res.V b { background: var(--victoire); color: var(--encre-sur-couleur); }
+.res.D b, .res.Q b { background: var(--defaite); color: var(--encre-sur-couleur); }
+.res.Q b { background: transparent; border: 2px solid var(--defaite); color: var(--texte); }
+.res.X b { background: var(--panneau-2); border: 1px solid var(--neutre); color: var(--texte-2); }
+.res.inc b { border: 1px dashed var(--alerte); color: var(--alerte); }
+.res.X, .res.inc { color: var(--texte-2); }
+.corr { display: inline-flex; border: 1px solid var(--trait); border-radius: 4px; overflow: hidden; }
+.corr button { background: transparent; border: 0; padding: 3px 9px; font-size: 12px; color: var(--texte-2); }
+.corr button + button { border-left: 1px solid var(--trait); }
+.corr button:hover { color: var(--texte); background: var(--panneau-2); }
+.corr button[aria-pressed=true] { color: var(--texte); background: var(--panneau-2); font-weight: 700; box-shadow: inset 0 -2px 0 var(--courbe); }
+.detail { grid-column: 2 / -1; font-size: 13px; color: var(--texte-2); display: flex; gap: 18px; flex-wrap: wrap; }
+.detail span.moi { color: var(--texte); font-weight: 600; }
+.match .mode button { background: none; border: 0; padding: 0; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.plus { margin-top: 12px; }
+@media (max-width: 560px) {
+  .match { grid-template-columns: 42px minmax(0, 1fr) 56px; }
+  .match .res-cel { grid-column: 2; }
+  .match .corr-cel { grid-column: 2 / -1; }
+  .ratio .pct { font-size: 72px; }
+  .mini .barre { display: none; }
+  td.ratio-cel { width: auto; }
+}
+
+#bulle {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panneau-2);
+  border: 1px solid var(--trait); border-radius: 6px; padding: 8px 16px; font-size: 14px; z-index: 10;
+}
+#bulle.erreur { border-left: 4px solid var(--alerte); }
+</style>
+</head>
+<body>
+<header>
+  <div class="marque">Suivi <span>Rocket League</span></div>
+  <div id="statut" class="pastille" role="status"><i></i><span>Connexion au suivi…</span></div>
+  <div id="joueur" class="discret"></div>
+</header>
+
+<div id="alertes" aria-live="polite"></div>
+
+<main>
+  <section id="hero" aria-labelledby="t-session">
+    <div class="titre-ligne">
+      <h2 id="t-session">Session</h2>
+      <span class="etat-session" id="etat-session"></span>
+    </div>
+    <div id="session"></div>
+    <div id="direct" class="direct cache" aria-live="polite"></div>
+  </section>
+
+  <section id="modes" aria-labelledby="t-modes">
+    <div class="titre-ligne">
+      <h2 id="t-modes">Par mode</h2>
+      <div class="onglets" id="periodes" role="group" aria-label="Période">
+        <button data-p="session" aria-pressed="true">Session</button>
+        <button data-p="jour" aria-pressed="false">Aujourd'hui</button>
+        <button data-p="semaine" aria-pressed="false">7 jours</button>
+        <button data-p="tout" aria-pressed="false">Tout</button>
+      </div>
+    </div>
+    <div id="tableau"></div>
+  </section>
+
+  <section id="mmr" aria-labelledby="t-mmr">
+    <div class="titre-ligne">
+      <h2 id="t-mmr">MMR estimé</h2>
+      <div class="onglets" id="modes-mmr" role="group" aria-label="Mode"></div>
+    </div>
+    <div class="legende">
+      <span><svg width="14" height="14" aria-hidden="true"><path d="M7 1 L13 7 L7 13 L1 7 Z" fill="var(--texte)" stroke="var(--panneau)" stroke-width="2"/></svg>valeur saisie</span>
+      <span><svg width="22" height="10" aria-hidden="true"><line x1="1" y1="5" x2="21" y2="5" stroke="var(--courbe)" stroke-width="2" stroke-dasharray="5 3"/></svg>estimation après chaque match</span>
+      <span id="gain"></span>
+    </div>
+    <div id="graphe"></div>
+    <div id="valeurs"></div>
+    <form id="form-mmr" class="saisie-mmr ligne-form" autocomplete="off">
+      <label for="mmr-mode">MMR affiché par le jeu</label>
+      <select id="mmr-mode" aria-label="Mode classé"></select>
+      <input id="mmr-valeur" type="number" min="0" max="5000" step="1" inputmode="numeric" placeholder="ex. 1114" aria-label="Valeur du MMR" required>
+      <button class="bouton principal" type="submit">Enregistrer</button>
+    </form>
+  </section>
+
+  <section id="matchs" aria-labelledby="t-matchs">
+    <div class="titre-ligne">
+      <h2 id="t-matchs">Matchs</h2>
+      <span class="discret petit" id="nb-matchs"></span>
+    </div>
+    <div id="liste"></div>
+  </section>
+</main>
+<div id="bulle" class="cache" role="status"></div>
+
+<script>
+"use strict";
+// Toutes les donnees venant du jeu (pseudos, noms de modes) passent par textContent, jamais innerHTML.
+const NOMS_PERIODE = { session: "de la session", jour: "d'aujourd'hui", semaine: "des 7 derniers jours", tout: "" };
+const RES = { V: ["V", "Victoire"], D: ["D", "Défaite"], Q: ["Q", "Quitté"], X: ["–", "Ignoré"], "?": ["?", "Non reconnu"] };
+const PAR_PAGE = 40;
+const ui = { periode: ["session", "jour", "semaine", "tout"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "session", modeMmr: null, montres: PAR_PAGE, ouverts: new Set() };
+let etat = null, h = "", horsLigne = false;
+
+const $ = (id) => document.getElementById(id);
+function el(tag, attrs, ...enfants) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k === "text") n.textContent = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const e of enfants.flat()) if (e != null && e !== false) n.append(e instanceof Node ? e : document.createTextNode(String(e)));
+  return n;
+}
+const svgEl = (tag, attrs) => {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+  return n;
+};
+const vider = (n, ...enfants) => { n.replaceChildren(...enfants.flat().filter(Boolean)); return n; };
+const pct = (v, d) => (v + d ? Math.round(100 * v / (v + d)) : null);
+const jj = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+function jjJour(iso) {  // date de la journee de jeu (5 h a 5 h)
+  const d = new Date(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10), +iso.slice(11, 13) - 5);
+  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+const hh = (iso) => iso.slice(11, 16);
+const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? "s" : ""}`;
+function horloge(s, ot) {
+  if (s == null) return "";
+  s = Math.max(0, Math.round(s));
+  return `${ot ? "+" : ""}${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+const isoLocal = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+function jourDe(iso) {  // la journee va de 5 h a 5 h, comme dans le script
+  const d = new Date(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10), +iso.slice(11, 13) - 5);
+  return d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+}
+/** Vrai si l'utilisateur est en train de remplir un champ de ce bloc : on ne le redessine pas. */
+function occupe(bloc) {
+  const a = document.activeElement;
+  if (a && bloc.contains(a) && a.matches("input, select, textarea")) return true;
+  return [...bloc.querySelectorAll("input[type=text], input[type=number]")].some((i) => i.value);
+}
+
+function bulle(msg, erreur) {
+  const b = $("bulle");
+  b.textContent = msg;
+  b.className = erreur ? "erreur" : "";
+  clearTimeout(bulle.t);
+  bulle.t = setTimeout(() => b.classList.add("cache"), erreur ? 6000 : 2500);
+}
+
+async function envoyer(action, corps) {
+  try {
+    const r = await fetch("/api/" + action, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps),
+    });
+    const rep = await r.json().catch(() => ({}));
+    if (!r.ok) { bulle(rep.erreur || `Erreur ${r.status}`, true); return false; }
+    bulle(rep.message || "Enregistré");
+    await interroger(true);
+    return true;
+  } catch (e) {
+    bulle("Le suivi ne répond pas.", true);
+    return false;
+  }
+}
+
+// ---------- rendu ----------
+function rendreStatut() {
+  const s = $("statut");
+  let cls = "pastille", txt;
+  if (horsLigne) { cls += " arret"; txt = "Suivi arrêté"; }
+  else if (!etat) txt = "Connexion au suivi…";
+  else if (etat.connecte) { cls += " ok"; txt = "Connecté à Rocket League"; }
+  else if (etat.jeu) { cls += " ok"; txt = "Jeu ouvert, entre deux matchs"; }
+  else if (etat.session_finie) txt = "Jeu fermé : bilan de la session";
+  else txt = "En attente de Rocket League";
+  s.className = cls;
+  vider(s, el("i"), el("span", { text: txt }));
+  if (etat) {
+    const j = etat.joueur.nom;
+    $("joueur").textContent = j ? `Joueur : ${j}` : "Joueur non détecté";
+  }
+}
+
+function rendreAlertes() {
+  const bloc = $("alertes");
+  if (occupe(bloc)) return;
+  const a = [];
+  if (horsLigne) a.push(el("div", { class: "alerte" }, el("div", { class: "texte" },
+    el("strong", { text: "Le suivi est arrêté." }),
+    " Les chiffres affichés sont ceux du dernier contact. Ferme cette fenêtre et relance le suivi pour reprendre.")));
+  if (etat && etat.config === "introuvable" && !etat.total_matchs) a.push(el("div", { class: "alerte" }, el("div", { class: "texte" },
+    el("strong", { text: "Rocket League introuvable." }),
+    " Le suivi n'a pas trouvé le jeu dans Steam : active la Stats API à la main (voir README).")));
+  else if (etat && etat.config && etat.config !== "introuvable") a.push(el("div", { class: "alerte" },
+    el("div", { class: "texte" }, el("strong", { text: "La Stats API n'est pas activée." }),
+      " Sans elle, le jeu n'envoie rien au suivi. Une copie .bak du fichier est faite avant la modification.",
+      el("span", { class: "petit discret", text: "\n" + etat.config })),
+    el("button", { class: "bouton principal", type: "button", text: "Activer", onclick: () => envoyer("activer_api", {}) })));
+  if (etat && etat.erreur) a.push(el("div", { class: "alerte" }, el("div", { class: "texte", text: etat.erreur })));
+  if (etat && etat.en_attente) a.push(el("div", { class: "alerte" }, el("div", { class: "texte" },
+    `${pluriel(etat.en_attente, "match")} gardé${etat.en_attente > 1 ? "s" : ""} en mémoire : enregistrement dès que le fichier sera réparé.`)));
+  if (etat && !etat.erreur) {
+    for (const m of etat.inconnus) {
+      const nom = el("input", { type: "text", maxlength: "40", placeholder: "ex. 4v4 classé", "aria-label": `Nom du mode ${m.id}` });
+      const classe = el("input", { type: "checkbox", id: "classe-" + m.id });
+      a.push(el("div", { class: "alerte" },
+        el("div", { class: "texte" }, el("strong", { text: `Mode inconnu #${m.id}` }), ` · ${pluriel(m.n, "match")}. Comment s'appelle-t-il ?`),
+        el("form", { onsubmit: (e) => { e.preventDefault(); if (nom.value.trim()) envoyer("nommer", { id: m.id, nom: nom.value.trim(), classe: classe.checked }).then((ok) => ok && (nom.value = "")); } },
+          nom, el("label", { class: "petit", for: "classe-" + m.id }, classe, " classé"),
+          el("button", { class: "bouton", type: "submit", text: "Nommer" }))));
+    }
+    if (etat.non_reconnus) {
+      const libre = el("input", { type: "text", maxlength: "64", placeholder: "Ton pseudo en jeu", "aria-label": "Ton pseudo" });
+      const choix = etat.candidats.map((c) => el("button", {
+        class: "bouton", type: "button", title: `Présent dans ${pluriel(c.n, "match")} non reconnu`,
+        onclick: () => envoyer("moi", { pseudo: c.nom }),
+      }, c.nom, el("span", { class: "discret", text: ` (${c.n})` })));
+      a.push(el("div", { class: "alerte" },
+        el("div", { class: "texte" }, el("strong", { text: "Joueur non reconnu" }),
+          ` dans ${pluriel(etat.non_reconnus, "match")}. Lequel est ton pseudo ? Ces matchs seront complétés.`),
+        el("div", { class: "ligne-form" }, choix),
+        el("form", { onsubmit: (e) => { e.preventDefault(); if (libre.value.trim()) envoyer("moi", { pseudo: libre.value.trim() }).then((ok) => ok && (libre.value = "")); } },
+          libre, el("button", { class: "bouton", type: "submit", text: "C'est moi" }))));
+    }
+  }
+  vider(bloc, a);
+}
+
+function rendreSession() {
+  const rows = etat.tableaux.session;
+  let v = 0, d = 0;
+  rows.forEach((r) => { v += r.v; d += r.d; });
+  const p = pct(v, d);
+  const debut = etat.debuts.session;
+  $("etat-session").textContent = (etat.session_finie ? "Terminée · " : "Depuis ") + hh(debut)
+    + (jourDe(debut) !== jourDe(isoLocal()) ? ` (${jj(debut)})` : "");
+  const pctEl = p == null ? el("div", { class: "pct vide", text: "– %" })
+    : el("div", { class: "pct" }, String(p), el("small", { text: "%" }));
+  const vd = el("div", { class: "vd num" },
+    el("span", { class: "v" }, el("i", { class: "cle v" }), `${v} V`),
+    el("span", { class: "d" }, el("i", { class: "cle d" }), `${d} D`));
+  const seg = el("div", { class: "segments", role: "img", "aria-label": `${v} victoires, ${d} défaites` });
+  if (v + d === 0) seg.append(el("div", { class: "vide", text: etat.session_finie ? "Aucun match dans cette session" : "Aucun match pour l'instant" }));
+  else {
+    if (v) seg.append(el("div", { class: "v", style: `flex:${v}`, text: v / (v + d) > 0.12 ? `${v} V` : "" }));
+    if (d) seg.append(el("div", { class: "d", style: `flex:${d}`, text: d / (v + d) > 0.12 ? `${d} D` : "" }));
+  }
+  const puces = rows.length > 1 || rows.some((r) => r.q) ? el("div", { class: "puces" }, rows.map((r) =>
+    el("span", { class: "puce num" }, el("b", { text: r.nom }), `${r.v} V · ${r.d} D`,
+      r.pct == null ? null : el("span", { class: "discret", text: `${r.pct} %` })))) : null;
+  vider($("session"), el("div", { class: "ratio" }, pctEl, vd), seg, puces);
+
+  const c = etat.en_cours, dir = $("direct");
+  dir.classList.toggle("cache", !c);
+  if (c) {
+    const [ga, gb] = c.reconnu ? ["Toi", "Eux"] : ["Bleus", "Orange"];
+    vider(dir,
+      el("div", { class: "entete" }, el("i", { class: "rouge", "aria-hidden": "true" }), "Match en cours", el("span", { class: "discret", text: "· " + c.nom })),
+      el("div", { class: "tableau-score", role: "img", "aria-label": `${ga} ${c.moi}, ${gb} ${c.eux}` },
+        el("div", { class: "equipe g", text: ga }),
+        el("div", { class: "score a num", text: c.moi }),
+        el("div", { class: "horloge num", text: horloge(c.temps, c.prolongation) || "–" }),
+        el("div", { class: "score b num", text: c.eux }),
+        el("div", { class: "equipe", text: gb })));
+  }
+}
+
+function rendrePeriodes() {
+  for (const b of $("periodes").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.p === ui.periode));
+}
+
+function rendreTableau() {
+  const rows = etat.tableaux[ui.periode];
+  const bloc = $("tableau");
+  if (!rows.length) {
+    vider(bloc, el("div", { class: "vide-msg", text: ui.periode === "tout" ? "Aucun match enregistré. Lance une partie : elle apparaîtra ici." : `Aucun match ${NOMS_PERIODE[ui.periode]}.` }));
+    return;
+  }
+  let tv = 0, td = 0;
+  const corps = rows.map((r) => {
+    tv += r.v; td += r.d;
+    return el("tr", {},
+      el("td", {}, r.nom, r.q ? el("span", { class: "note", text: `${pluriel(r.q, "quitté")}, ${r.classe ? "compté" + (r.q > 1 ? "s" : "") + " en D" : "non compté" + (r.q > 1 ? "s" : "")}` }) : null),
+      el("td", { text: r.v }), el("td", { text: r.d }),
+      el("td", { class: "ratio-cel" }, ratioMini(r.v, r.d)),
+      el("td", { text: r.pm == null ? "" : (r.pm > 0 ? "+" : r.pm < 0 ? "−" : "±") + Math.abs(r.pm) }),
+      el("td", { text: r.mmr || "" }));
+  });
+  if (rows.length > 1) corps.push(el("tr", { class: "total" }, el("td", { text: "Total" }), el("td", { text: tv }), el("td", { text: td }),
+    el("td", { class: "ratio-cel" }, ratioMini(tv, td)), el("td"), el("td")));
+  vider(bloc, el("table", {},
+    el("thead", {}, el("tr", {}, ["Mode", "V", "D", "Ratio", "+/− MMR", "MMR"].map((t) => el("th", { scope: "col", text: t })))),
+    el("tbody", {}, corps)));
+}
+function ratioMini(v, d) {
+  const p = pct(v, d);
+  return el("div", { class: "mini" },
+    v + d ? el("div", { class: "barre", "aria-hidden": "true" },
+      v ? el("i", { class: "v", style: `flex:${v}` }) : null, d ? el("i", { class: "d", style: `flex:${d}` }) : null) : null,
+    el("span", { text: p == null ? "–" : `${p} %` }));
+}
+
+// ---------- courbe du MMR ----------
+function rendreMmr() {
+  const courbes = etat.courbes;
+  if (!courbes.some((c) => c.mode === ui.modeMmr)) {
+    // par defaut : le mode classe joue le plus recemment
+    const recent = etat.matchs.find((m) => courbes.some((c) => c.nom === m.nom));
+    ui.modeMmr = courbes.length ? (recent ? courbes.find((c) => c.nom === recent.nom).mode : courbes[0].mode) : null;
+  }
+  vider($("modes-mmr"), courbes.map((c) => el("button", {
+    "aria-pressed": String(c.mode === ui.modeMmr), text: c.nom.replace(/ classé$/, ""), title: c.nom,
+    onclick: () => { ui.modeMmr = c.mode; rendreMmr(); },
+  })));
+  const c = courbes.find((x) => x.mode === ui.modeMmr);
+  $("gain").textContent = c ? `± ${String(c.gain).replace(".", ",")} par match (${c.mesure ? "mesuré" : "par défaut"})` : "";
+  dessinerCourbe(c);
+
+  const sel = $("mmr-mode");
+  if (document.activeElement !== sel) {
+    const garde = sel.value || (ui.modeMmr != null ? String(ui.modeMmr) : "");
+    const cle = etat.modes_classes.map((m) => m.id + m.nom).join("|");
+    if (sel.dataset.cle !== cle) {
+      vider(sel, etat.modes_classes.map((m) => el("option", { value: m.id, text: m.nom })));
+      sel.dataset.cle = cle;
+      sel.value = garde && etat.modes_classes.some((m) => String(m.id) === garde) ? garde : "11";
+    }
+  }
+}
+
+function dessinerCourbe(c) {
+  const bloc = $("graphe");
+  if (!c) {
+    vider(bloc, el("div", { class: "vide-msg", text: "Aucun MMR saisi. Note celui affiché par le jeu ci-dessous : la courbe s'estimera ensuite après chaque match." }));
+    vider($("valeurs"));
+    return;
+  }
+  const debut = etat.debuts[ui.periode];
+  let pts = c.points;
+  if (debut) {
+    const i = pts.findIndex((p) => p.t >= debut);
+    pts = i < 0 ? pts.slice(-1) : pts.slice(Math.max(0, i - 1)); // le point d'avant donne le depart
+  }
+  const W = Math.max(280, bloc.clientWidth || 600), H = 260, m = { g: 46, d: 56, h: 14, b: 26 };
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `MMR ${c.nom} : ${c.actuel || "?"}, ${pts.filter((p) => p.saisi).length} valeur(s) saisie(s) sur la période` });
+  if (pts.length < 2) {
+    vider(bloc, el("div", { class: "vide-msg", text: pts.length ? `MMR ${c.actuel} — la courbe apparaîtra après le prochain match ${c.nom}.` : `Aucun match ${c.nom} ${NOMS_PERIODE[ui.periode]}.` }));
+    rendreValeurs(c);
+    return;
+  }
+  const vals = pts.map((p) => p.v);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pas = pasPropre((hi - lo) / 4 || 10);
+  lo = Math.floor(lo / pas) * pas; hi = Math.ceil(hi / pas) * pas;
+  if (hi === lo) { hi += pas; lo -= pas; }
+  const x = (i) => m.g + (W - m.g - m.d) * (pts.length === 1 ? 0.5 : i / (pts.length - 1));
+  const y = (v) => m.h + (H - m.h - m.b) * (1 - (v - lo) / (hi - lo));
+  const axe = svgEl("g", { class: "axe" });
+  for (let v = lo; v <= hi + 1e-9; v += pas) {
+    axe.append(svgEl("line", { x1: m.g, x2: W - m.d, y1: y(v), y2: y(v), stroke: "var(--grille)", "stroke-width": 1 }));
+    const t = svgEl("text", { x: m.g - 8, y: y(v) + 4, "text-anchor": "end" }); t.textContent = Math.round(v); axe.append(t);
+  }
+  // reperes de dates : premier point de chaque journee, espaces d'au moins 70 px
+  let dernierX = -1e9, dernierJour = "";
+  pts.forEach((p, i) => {
+    const j = jourDe(p.t);
+    if (j !== dernierJour && x(i) - dernierX >= 70) {
+      const t = svgEl("text", { x: x(i), y: H - 6, "text-anchor": i === 0 ? "start" : "middle" });
+      t.textContent = jjJour(p.t); axe.append(t); dernierX = x(i);
+    }
+    dernierJour = j;
+  });
+  svg.append(axe);
+  const d = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join("");
+  svg.append(svgEl("path", { d, fill: "none", stroke: "var(--courbe)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round", "stroke-dasharray": "5 3" }));
+  // valeurs saisies : losanges pleins, bien distincts de l'estimation
+  pts.forEach((p, i) => {
+    if (!p.saisi) return;
+    const cx = x(i), cy = y(p.v), r = 6;
+    svg.append(svgEl("path", { d: `M${cx},${cy - r}L${cx + r},${cy}L${cx},${cy + r}L${cx - r},${cy}Z`, fill: "var(--texte)", stroke: "var(--panneau)", "stroke-width": 2 }));
+  });
+  // etiquette de fin : valeur actuelle
+  const n = pts.length - 1, fin = pts[n];
+  svg.append(svgEl("circle", { cx: x(n), cy: y(fin.v), r: 4.5, fill: "var(--courbe)", stroke: "var(--panneau)", "stroke-width": 2 }));
+  const tf = svgEl("text", { x: x(n) + 10, y: y(fin.v) + 4, fill: "var(--texte)", "font-size": 13, "font-weight": 600 });
+  tf.textContent = (fin.saisi ? "" : "~") + Math.round(fin.v); svg.append(tf);
+  // survol : reticule + infobulle
+  const reticule = svgEl("line", { y1: m.h, y2: H - m.b, stroke: "var(--texte-3)", "stroke-width": 1, visibility: "hidden" });
+  const point = svgEl("circle", { r: 5, fill: "var(--courbe)", stroke: "var(--panneau)", "stroke-width": 2, visibility: "hidden" });
+  svg.append(reticule, point);
+  const info = el("div", { class: "infobulle cache" });
+  const zone = svgEl("rect", { x: m.g, y: 0, width: W - m.g - m.d, height: H, fill: "transparent" });
+  const montrer = (ev) => {
+    const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
+    const i = Math.max(0, Math.min(n, Math.round((px - m.g) / (W - m.g - m.d) * n)));
+    const p = pts[i];
+    for (const [a, v] of [["x1", x(i)], ["x2", x(i)]]) reticule.setAttribute(a, v);
+    point.setAttribute("cx", x(i)); point.setAttribute("cy", y(p.v));
+    reticule.setAttribute("visibility", "visible"); point.setAttribute("visibility", "visible");
+    vider(info, el("b", { text: `${p.saisi ? "" : "~"}${Math.round(p.v)}` }),
+      el("span", { class: "discret", text: ` · ${p.saisi ? "saisi" : "estimé après " + (p.r === "V" ? "une victoire" : p.r === "Q" ? "un match quitté" : "une défaite")} · ${jj(p.t)} ${hh(p.t)}` }));
+    info.classList.remove("cache");
+    info.style.left = `${x(i) * r.width / W}px`; info.style.top = `${y(p.v) * r.height / H - 8}px`;
+  };
+  zone.addEventListener("pointermove", montrer);
+  zone.addEventListener("pointerleave", () => { info.classList.add("cache"); reticule.setAttribute("visibility", "hidden"); point.setAttribute("visibility", "hidden"); });
+  svg.append(zone);
+  vider(bloc, svg, info);
+  rendreValeurs(c);
+}
+function pasPropre(brut) {
+  const p = Math.pow(10, Math.floor(Math.log10(brut))), f = brut / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+}
+function rendreValeurs(c) {
+  const bloc = $("valeurs");
+  const ouvert = bloc.querySelector("details")?.open;
+  const saisies = c.points.filter((p) => p.saisi).slice(-12).reverse();
+  vider(bloc, el("details", { open: ouvert || null },
+    el("summary", { text: `Valeurs saisies (${c.points.filter((p) => p.saisi).length}) · actuel ${c.actuel}` }),
+    el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Date" }), el("th", { text: "MMR saisi" }))),
+      el("tbody", {}, saisies.map((p) => el("tr", {}, el("td", { text: `${jj(p.t)} ${hh(p.t)}` }), el("td", { text: p.v })))))));
+}
+
+// ---------- liste des matchs ----------
+function rendreListe() {
+  const debut = etat.debuts[ui.periode];
+  const ms = etat.matchs.filter((m) => !debut || m.date >= debut);
+  const bloc = $("liste");
+  const tronque = ui.periode === "tout" && etat.total_matchs > etat.matchs.length;
+  $("nb-matchs").textContent = ms.length ? (tronque ? `${etat.matchs.length} plus récents sur ${etat.total_matchs}` : pluriel(ms.length, "match")) : "";
+  if (!ms.length) {
+    vider(bloc, el("div", { class: "vide-msg", text: ui.periode === "tout" ? "Aucun match enregistré pour l'instant." : `Aucun match ${NOMS_PERIODE[ui.periode]}.` }));
+    return;
+  }
+  const lignes = [];
+  let jourCourant = "";
+  for (const m of ms.slice(0, ui.montres)) {
+    const j = jourDe(m.date);
+    if (j !== jourCourant) { lignes.push(el("div", { class: "jour", text: j })); jourCourant = j; }
+    const [lettre, mot] = RES[m.res] || ["?", m.res];
+    const ouvert = ui.ouverts.has(m.guid + m.date);
+    const corr = el("div", { class: "corr", role: "group", "aria-label": "Corriger le résultat" },
+      [["V", "V"], ["D", "D"], ["X", "Ignorer"]].map(([r, t]) => el("button", {
+        type: "button", "aria-pressed": String(m.res === r || (r === "D" && m.res === "Q" && m.classe)), text: t,
+        title: r === "X" ? "Ne pas compter ce match" : `Marquer en ${RES[r][1].toLowerCase()}`,
+        onclick: () => { if (m.res !== r) envoyer("corriger", { index: m.i, guid: m.guid, resultat: r }); },
+      })));
+    const ligne = el("div", { class: "match" },
+      el("span", { class: "heure", text: hh(m.date) }),
+      el("span", { class: "res-cel" }, el("span", { class: `res ${m.res === "?" ? "inc" : m.res}` }, el("b", { text: lettre, "aria-hidden": "true" }), mot)),
+      el("span", { class: "mode" }, el("button", {
+        type: "button", "aria-expanded": String(ouvert), title: "Voir les joueurs", text: m.nom,
+        onclick: () => { ouvert ? ui.ouverts.delete(m.guid + m.date) : ui.ouverts.add(m.guid + m.date); rendreListe(); },
+      })),
+      el("span", { class: "sc", text: `${m.moi} – ${m.eux}`, title: m.reconnu ? "Toi – eux" : "Bleus – orange" }),
+      el("span", { class: "corr-cel" }, corr),
+      ouvert ? el("div", { class: "detail" }, [0, 1].map((eq) => el("div", {},
+        el("span", { text: eq === 0 ? "Bleus : " : "Orange : " }),
+        m.joueurs.filter((p) => p.equipe === eq).flatMap((p, k) => [k ? ", " : null,
+          el("span", { class: p.moi ? "moi" : null, text: p.nom + (p.buts ? ` (${p.buts} but${p.buts > 1 ? "s" : ""})` : "") })])))) : null);
+    lignes.push(ligne);
+  }
+  if (ms.length > ui.montres) lignes.push(el("button", { class: "bouton plus", type: "button", text: `Afficher ${Math.min(PAR_PAGE, ms.length - ui.montres)} de plus`, onclick: () => { ui.montres += PAR_PAGE; rendreListe(); } }));
+  vider(bloc, lignes);
+}
+
+function rendre() {
+  rendreStatut();
+  rendreAlertes();
+  if (!etat) return;
+  rendreSession();
+  rendrePeriodes();
+  rendreTableau();
+  rendreMmr();
+  rendreListe();
+}
+
+// ---------- interrogation du suivi ----------
+let enCours = false, prochain = null;
+async function interroger(force) {
+  if (enCours) return;
+  enCours = true;
+  clearTimeout(prochain);
+  try {
+    const r = await fetch("/api/etat?h=" + (force ? "" : encodeURIComponent(h)), { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const e = await r.json();
+    const etaitHors = horsLigne;
+    horsLigne = false;
+    if (!e.inchange) { etat = e; h = e.h; rendre(); }
+    else if (etaitHors) rendre();
+  } catch (err) {
+    if (!horsLigne) { horsLigne = true; rendreStatut(); rendreAlertes(); }
+  } finally {
+    enCours = false;
+    prochain = setTimeout(interroger, document.hidden ? 5000 : 1500);
+  }
+}
+
+$("periodes").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  ui.periode = b.dataset.p; ui.montres = PAR_PAGE;
+  if (etat) { rendrePeriodes(); rendreTableau(); rendreMmr(); rendreListe(); }
+});
+$("form-mmr").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const v = $("mmr-valeur"), mode = +$("mmr-mode").value;
+  if (!v.value) return;
+  if (await envoyer("mmr", { mode, valeur: +v.value })) { v.value = ""; v.blur(); ui.modeMmr = mode; rendreMmr(); }
+});
+let largeur = 0;
+new ResizeObserver(() => {
+  const w = $("graphe").clientWidth;
+  if (etat && Math.abs(w - largeur) > 4) { largeur = w; rendreMmr(); }
+}).observe($("graphe"));
+// fermer la fenetre arrete le suivi (un rechargement de la page revient avant la fin du delai)
+window.addEventListener("pagehide", () => {
+  fetch("/api/fermer", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) interroger(true); });
+interroger(true);
+</script>
+</body>
+</html>
