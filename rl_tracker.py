@@ -43,6 +43,7 @@ HOST, PORT = "127.0.0.1", int(os.environ.get("RL_PORT", 49123))
 # hors de la plage dynamique de Windows (49152+), ou un autre programme peut deja ecouter
 WEB_PORT = int(os.environ.get("RL_WEB_PORT", 8770))
 PAGE = ICI / "interface.html"
+RANGS_PATH = Path(os.environ.get("RL_RANGS") or ICI / "rangs.json")  # seuils de MMR, a changer chaque saison
 MMR_PAR_MATCH = 9.5   # par defaut, tant que les MMR saisis ne permettent pas de le mesurer
 HEURE_BASCULE = 5     # un match joue a 1h du matin compte pour la veille
 STEAM64_BASE = 76561197960265728
@@ -208,16 +209,21 @@ class Store:
                 total, poids = total + abs(delta), poids + abs(n)
         return (total / poids, True) if poids >= 3 else (MMR_PAR_MATCH, False)
 
-    def mmr(self, mode):
-        """MMR actuel en texte : exact juste apres une saisie, sinon estime (~)."""
+    def mmr_actuel(self, mode):
+        """(MMR actuel arrondi, exact ?) : exact juste apres une saisie, sinon estime. None sans saisie."""
         pts = self.saisies(mode)
         if not pts:
-            return ""
+            return None
         last = pts[-1]
         joue = any(m["mode"] == mode and m["date"] > last["date"] and m["resultat"] in ("V", "D", "Q")
                    for m in self.data["matchs"])
         val = last["valeur"] + self.net(mode, last["date"]) * self.gain(mode)[0]
-        return f"{'~' if joue else ''}{val:.0f}"
+        return round(val), not joue
+
+    def mmr(self, mode):
+        """MMR actuel en texte, precede de ~ s'il est estime."""
+        a = self.mmr_actuel(mode)
+        return "" if a is None else f"{'' if a[1] else '~'}{a[0]}"
 
     def saisies(self, mode):
         """MMR saisis pour ce mode, du plus ancien au plus recent."""
@@ -406,6 +412,91 @@ class Store:
                     m["resultat"], n = ("V" if me["equipe"] == m["vainqueur"] else "D"), n + 1
             return n
         return self._modifier(f)
+
+
+# ---------- rangs ----------
+class Rangs:
+    """Seuils de MMR par rang et division (rangs.json), relus des que le fichier change."""
+    NB = 22  # Bronze I ... Grand Champion III (4 divisions chacun), puis Supersonic Legend
+
+    def __init__(self, path=None):
+        self.path = Path(path or RANGS_PATH)
+        self.saison, self.modes, self.erreur, self.signature = "", {}, None, ()
+        self.images = {}  # numero du rang (0 a 21) -> fichier, depuis le dossier rangs/ (facultatif)
+
+    def recharger_si_modifie(self):
+        """Retourne une signature : elle change quand les seuils ou les images changent."""
+        try:
+            st = self.path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        if sig != self.signature:
+            self._charger(sig)
+            self.signature = sig
+        images = {}
+        try:
+            for f in sorted(self.path.with_name("rangs").iterdir()):
+                m = re.fullmatch(r"([1-9]|1\d|2[0-2])\.(png|webp)", f.name.lower())
+                if m:
+                    images.setdefault(int(m[1]) - 1, (f, f.stat().st_mtime_ns))
+        except OSError:
+            pass  # pas de dossier : la page dessine ses propres insignes
+        self.images = images
+        return sig, tuple(sorted((i, str(f), t) for i, (f, t) in images.items()))
+
+    def _charger(self, sig):
+        self.saison, self.modes, self.erreur = "", {}, None
+        if sig is None:
+            return  # sans fichier : pas de rangs, le reste fonctionne
+        try:
+            lu = json.loads(self.path.read_text(encoding="utf-8-sig"))
+            modes = lu["modes"].items()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            self.erreur = f"{self.path.name} est illisible ({e}) : les rangs ne sont pas affichés."
+            return
+        self.saison = str(lu.get("saison") or "")
+        faux = []
+        for pid, m in modes:
+            try:
+                self.modes[int(pid)] = self._paliers(m["seuils"])
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                faux.append(f"mode {pid} : {e}")
+        if faux:
+            self.erreur = f"Erreur dans {self.path.name}, rangs non affichés pour :\n" + "\n".join(faux)
+
+    def _paliers(self, seuils):
+        """[(seuil, numero du rang, nom, division)] par MMR croissant. Leve ValueError si incoherent."""
+        if len(seuils) != self.NB:
+            raise ValueError(f"{self.NB} rangs attendus, {len(seuils)} trouvés")
+        out = []
+        for i, (nom, vals) in enumerate(seuils.items()):
+            n = 1 if i == self.NB - 1 else 4
+            if not isinstance(vals, list) or len(vals) != n or any(type(v) is not int for v in vals):
+                raise ValueError(f"{nom} : {n} nombre(s) entier(s) attendu(s)")
+            for d, v in enumerate(vals, 1):
+                if out and v <= out[-1][0]:
+                    raise ValueError(f"{nom} : {v} devrait être supérieur à {out[-1][0]}")
+                out.append((v, i, nom, d if n == 4 else None))
+        return out
+
+    def rang(self, mode, mmr):
+        """Rang et division pour ce MMR, et ce qu'il manque pour la suite. None si le mode n'a pas de seuils."""
+        paliers = self.modes.get(mode)
+        if not paliers or mmr is None:
+            return None
+        k = max((j for j, p in enumerate(paliers) if p[0] <= mmr), default=0)
+        seuil, i, nom, div = paliers[k]
+        r = {"i": i, "nom": nom, "div": div, "seuil": seuil, "division": None, "rang": None}
+        if k + 1 < len(paliers):
+            r["division"] = self._cible(paliers[k + 1], mmr)
+            r["rang"] = self._cible(next(p for p in paliers if p[1] == i + 1), mmr)
+        return r
+
+    @staticmethod
+    def _cible(palier, mmr):
+        seuil, i, nom, div = palier
+        return {"i": i, "nom": nom, "div": div, "seuil": seuil, "manque": seuil - mmr}
 
 
 # ---------- Steam / configuration du jeu ----------
@@ -654,7 +745,9 @@ class Tracker:
             # les bots partagent tous l'id 0 : on les distingue par leur nom
             c["joueurs"][uid if uid not in ("", "0") else "bot:" + nom] = {
                 "nom": nom, "id": uid, "equipe": p["TeamNum"],
-                "buts": p.get("Goals", 0), "passes": p.get("Assists", 0), "arrets": p.get("Saves", 0)}
+                "buts": p.get("Goals", 0), "passes": p.get("Assists", 0), "arrets": p.get("Saves", 0),
+                # None si le jeu ne les envoie pas : affiches « – » plutot que 0
+                "score": p.get("Score"), "tirs": p.get("Shots"), "demos": p.get("Demos")}
 
     def quit(self):
         c = self.cur
@@ -935,6 +1028,7 @@ class Suivi:
     def __init__(self, store, steam=(None, None), ui=None, jeu_ouvert=game_running, pause=2.0):
         self.store, (self.sid, self.nom_steam) = store, steam
         self.ui = ui or Console()
+        self.rangs = Rangs()
         self.jeu_ouvert, self.pause = jeu_ouvert, pause
         self.tracker = Tracker(store, self.identite, self.ui.log)
         self.session, self.session_finie = maintenant(), False
@@ -1052,12 +1146,13 @@ class Suivi:
         with self.store.lock:
             self.store.recharger_si_modifie()
             today = jour(datetime.now())
-            cle = (self.store.generation, self.session, today)
+            cle = (self.store.generation, self.session, today, self.rangs.recharger_si_modifie())
             if self._cache[0] != cle:
                 self._cache = (cle, self._donnees(today))
             donnees = self._cache[1]
             direct = {"connecte": self.connecte, "jeu": self.seen, "session_finie": self.session_finie,
                       "en_cours": en_cours, "erreur": self.store.erreur,
+                      "erreur_rangs": self.rangs.erreur,
                       "config": None if self.config is None else
                       "introuvable" if self.config == "introuvable" else str(self.config),
                       "en_attente": len(self.store.en_attente)}
@@ -1073,6 +1168,10 @@ class Suivi:
                   "jour": debut_jour(today).isoformat(timespec="seconds"),
                   "semaine": debut_jour(today - timedelta(days=6)).isoformat(timespec="seconds"),
                   "tout": ""}
+        def rang(mode):
+            actuel = s.mmr_actuel(mode)
+            return self.rangs.rang(mode, actuel[0]) if actuel else None
+
         courbes_pts = {mode: s.courbe(mode) for mode in {e["mode"] for e in s.data["mmr"]}}
         tableaux = {}
         for p, debut in debuts.items():
@@ -1084,6 +1183,7 @@ class Suivi:
                     if var:
                         r["pm"], r["pm_exact"] = var
                 r["mmr"] = s.mmr(r["mode"]) if r["classe"] else ""
+                r["rang"] = rang(r["mode"]) if r["classe"] else None
             tableaux[p] = rows
         mmr_match = {(p["g"], p["t"]): (round(p["v"]), p["saisi"])
                      for pts in courbes_pts.values() for p in pts if "g" in p}
@@ -1099,13 +1199,16 @@ class Suivi:
                           "classe": s.mode(m["mode"])[1], "res": m["resultat"], "moi": a, "eux": b,
                           "reconnu": me is not None,
                           "mmr": mmr_match.get((m["guid"], m["date"]), (None, False)),
-                          "joueurs": [{"nom": p["nom"], "equipe": p["equipe"], "buts": p.get("buts", 0),
-                                       "moi": p is me} for p in joueurs]})
+                          "score": sc,
+                          # absents des matchs enregistres avant l'ajout du tableau des scores
+                          "joueurs": [{"nom": p["nom"], "equipe": p["equipe"], "moi": p is me,
+                                       **{k: p.get(k) for k in ("score", "buts", "passes", "arrets", "tirs", "demos")}}
+                                      for p in joueurs], "vainqueur": m.get("vainqueur")})
         courbes = []
         for mode in sorted({e["mode"] for e in s.data["mmr"]}):
             g, mesure = s.gain(mode)
             courbes.append({"mode": mode, "nom": s.mode(mode)[0], "gain": round(g, 1), "mesure": mesure,
-                            "actuel": s.mmr(mode), "points": courbes_pts[mode]})
+                            "actuel": s.mmr(mode), "rang": rang(mode), "points": courbes_pts[mode]})
         candidats = {}
         for m in ms:
             if m["resultat"] == "?":
@@ -1115,7 +1218,8 @@ class Suivi:
         nom = s.data["joueur"] or self.nom_steam or self.sid
         return {
             "debuts": debuts, "tableaux": tableaux, "matchs": liste, "total_matchs": len(ms),
-            "courbes": courbes,
+            "courbes": courbes, "saison": self.rangs.saison,
+            "images_rangs": {str(i): f"/rangs/{i}?v={t}" for i, (_, t) in self.rangs.images.items()},
             "modes_classes": [{"id": i, "nom": s.mode(i)[0]} for i in s.modes_classes()],
             "inconnus": [{"id": k, "n": v} for k, v in sorted(s.modes_inconnus().items())],
             "joueur": {"nom": nom, "saisi": bool(s.data["joueur"])},
@@ -1170,6 +1274,7 @@ class Suivi:
 class Interface(ThreadingHTTPServer):
     allow_reuse_address = False  # Windows : sinon un second serveur pourrait prendre le meme port
     daemon_threads = True
+    request_queue_size = 64  # la page demande plusieurs images d'un coup
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -1199,13 +1304,13 @@ class Pages(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return origin is None or origin in {"http://" + h for h in hotes}
 
-    def _envoyer(self, code, corps, type_="application/json; charset=utf-8"):
+    def _envoyer(self, code, corps, type_="application/json; charset=utf-8", cache="no-store"):
         if not isinstance(corps, bytes):
             corps = json.dumps(corps, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", type_)
         self.send_header("Content-Length", str(len(corps)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -1223,6 +1328,15 @@ class Pages(BaseHTTPRequestHandler):
                 return self._envoyer(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             except OSError:
                 return self._envoyer(500, {"erreur": f"{PAGE.name} introuvable."})
+        if url.path.startswith("/rangs/"):
+            # le numero est cherche dans la liste des images connues : aucun chemin ne vient de l'URL
+            f = {str(i): f for i, (f, _) in self.server.suivi.rangs.images.items()}.get(url.path[7:])
+            try:
+                if f:
+                    return self._envoyer(200, f.read_bytes(), f"image/{f.suffix[1:].lower()}", "private, max-age=86400")
+            except OSError:
+                pass
+            return self._envoyer(404, {"erreur": "Image introuvable."})
         if url.path == "/api/ping":
             return self._envoyer(200, {"app": "rl_tracker", "pid": os.getpid()})
         if url.path == "/api/etat":

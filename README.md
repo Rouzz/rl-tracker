@@ -34,6 +34,7 @@ Mets ces fichiers dans un même dossier, où tu as le droit d'écrire (pas dans 
 |---|---|
 | `rl_tracker.py` | L'outil |
 | `interface.html` | La page affichée dans la fenêtre du suivi |
+| `rangs.json` | Les seuils de MMR de chaque rang et division, à mettre à jour chaque saison |
 | `Suivi_RL.pyw` | Lance le suivi par double-clic, sans aucune fenêtre noire |
 | `Lancer_suivi.bat` | Pareil (une fenêtre noire apparaît une fraction de seconde), et lance les commandes en mode terminal |
 | `Steam_avec_suivi.bat` | Lance le suivi en même temps que le jeu, depuis Steam |
@@ -75,7 +76,7 @@ Double-clique sur `Suivi_RL.pyw` (ou `Lancer_suivi.bat`) : une fenêtre s'ouvre 
 - **Session :** le ratio en grand, après chaque match, et le score du match en cours.
 - **Par mode :** victoires, défaites, ratio et MMR, pour la session, aujourd'hui, 7 jours ou tout.
 - **MMR estimé :** la courbe par mode classé. Les losanges sont les valeurs que tu as saisies, le pointillé l'estimation après chaque match. Le champ en dessous sert à noter le MMR affiché par le jeu.
-- **Matchs :** la liste, avec les boutons `V`, `D` et `Ignorer` pour corriger un résultat. Clique sur le nom du mode pour voir les joueurs.
+- **Matchs :** la liste, avec les boutons `V`, `D` et `Ignorer` pour corriger un résultat. Clique sur un match pour voir son tableau des scores : score, buts, passes, arrêts, tirs et démolitions de chaque joueur. Les matchs enregistrés avant l'ajout de ce tableau n'ont que les buts, passes et arrêts.
 - **Bandeaux en haut :** activer la Stats API, nommer un mode inconnu, choisir ton pseudo si tu n'es pas reconnu.
 
 À la fermeture du jeu, le bilan de la session reste affiché. Une nouvelle session commence à la connexion suivante.
@@ -130,6 +131,22 @@ La Stats API ne donne pas le MMR. L'outil l'estime à partir de la dernière val
 
 Il compte 9,5 points par match au départ, puis mesure ta vraie moyenne quand tu as saisi plusieurs valeurs. Pour voir ton MMR en jeu, active son affichage dans les paramètres de Rocket League.
 
+## Rangs et divisions
+
+L'insigne, la division et le MMR manquant viennent de ton MMR (saisi ou estimé) et des seuils de `rangs.json`. Psyonix ne publie pas ces seuils : ceux fournis sont une estimation de la communauté pour la saison 25 ([OmniStats](https://omnistats.org/mmr-chart)).
+
+**À chaque saison :** ouvre `rangs.json` avec un éditeur de texte, change `saison` et les nombres, puis enregistre. La fenêtre se met à jour sans relancer le suivi. Chaque ligne donne le MMR d'entrée des divisions I à IV :
+
+```json
+"Champion II": [1195, 1214, 1248, 1282],
+```
+
+En cas d'erreur dans le fichier, un bandeau indique la ligne à corriger. Pour ajouter un mode, copie un bloc entier et change son numéro (celui de la commande `nommer`).
+
+**Images des rangs :** elles sont dans le dossier `rangs`, nommées `1.png` (Bronze I) à `22.png` (Supersonic Legend), en PNG ou WebP. Un rang sans image garde l'insigne dessiné par l'outil. Elles viennent du [wiki Rocket League](https://rocketleague.fandom.com/) et appartiennent à Epic Games / Psyonix.
+
+Le jeu laisse une petite marge avant de rétrograder : ton rang en jeu peut différer d'une division près d'un seuil.
+
 ## Règles de calcul
 
 - **Match quitté avant la fin :** défaite en classé, ignoré en casual.
@@ -150,7 +167,7 @@ L'heure de bascule et le gain par défaut se changent en haut de `rl_tracker.py`
 
 Ces fichiers contiennent les pseudos et identifiants des joueurs croisés : ils sont exclus de git (`.gitignore`).
 
-Pour mettre l'outil à jour, remplace `rl_tracker.py` et garde `matchs.json`.
+Pour mettre l'outil à jour, remplace `rl_tracker.py`, `interface.html`, `rangs.json` et le dossier `rangs`, et garde `matchs.json`.
 
 ## En cas de problème
 
@@ -190,6 +207,12 @@ python -m unittest discover -s tests -v
 ```
 
 Un faux serveur TCP rejoue des matchs (victoire, défaite, match quitté, quitté puis rejoint, coupure entre deux matchs, mode inconnu...). Les tests travaillent dans un dossier temporaire grâce aux variables `RL_DB` (fichier de données) et `RL_PORT` (port de la Stats API) : `matchs.json` n'est jamais touché.
+
+## Mentions légales
+
+Projet de fan, gratuit et non officiel.
+
+> Portions of the materials used are trademarks and/or copyrighted works of Epic Games, Inc. All rights reserved by Epic. This material is not official and is not endorsed by Epic.
 
 ## Désinstallation
 

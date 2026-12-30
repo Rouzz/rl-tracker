@@ -77,6 +77,8 @@ h2::before { content: ""; width: 14px; height: 4px; background: var(--courbe); t
 .titre-ligne { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .titre-ligne h2 { margin-bottom: 14px; }
 
+footer { padding: 0 24px 24px; max-width: 900px; }
+
 /* ---- alertes ---- */
 #alertes { padding: 0 24px; display: grid; gap: 10px; }
 #alertes:not(:empty) { padding-top: 16px; }
@@ -202,8 +204,29 @@ details table { margin-top: 8px; font-size: 13px; }
 .corr button + button { border-left: 1px solid var(--trait); }
 .corr button:hover { color: var(--texte); background: var(--panneau-2); }
 .corr button[aria-pressed=true] { color: var(--texte); background: var(--panneau-2); font-weight: 700; box-shadow: inset 0 -2px 0 var(--courbe); }
-.detail { grid-column: 2 / -1; font-size: 13px; color: var(--texte-2); display: flex; gap: 18px; flex-wrap: wrap; }
-.detail span.moi { color: var(--texte); font-weight: 600; }
+.match { cursor: pointer; }
+.detail { grid-column: 1 / -1; cursor: default; overflow-x: auto; padding: 4px 0 8px; }
+.scores { table-layout: fixed; min-width: 380px; font-size: 13px; }
+.scores + .scores { margin-top: 10px; }
+.scores th, .scores td { padding: 6px 6px; text-align: center; border-bottom: 1px solid var(--grille); }
+.scores th { font-size: 11px; letter-spacing: .04em; background: var(--panneau-2); }
+.scores th:first-child, .scores td:first-child { width: 36%; text-align: left; padding-left: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scores.bleu { border-left: 4px solid var(--victoire); }
+.scores.orange { border-left: 4px solid var(--defaite); }
+.scores th:first-child { font-size: 13px; color: var(--texte); }
+.scores th b { font-size: 18px; margin-right: 8px; }
+.scores tr.moi td { background: rgba(201,212,229,.10); font-weight: 700; }
+.mvp { margin-left: 8px; padding: 0 5px; border-radius: 3px; font-size: 10px; font-weight: 700; background: var(--alerte); color: var(--encre-sur-couleur); }
+
+/* ---- rangs ---- */
+.insigne { display: block; flex: none; overflow: visible; }
+.rang-mini { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.rang { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; }
+.rang .infos { flex: 1; min-width: 0; }
+.rang .nom { font-size: 18px; font-weight: 700; }
+.rang .nom span { font-weight: 600; color: var(--texte-2); }
+.jauge { height: 8px; border-radius: 4px; background: var(--panneau-2); overflow: hidden; margin: 6px 0; }
+.jauge i { display: block; height: 100%; border-radius: 4px; }
 .match .mode button { background: none; border: 0; padding: 0; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .plus { margin-top: 12px; }
 .mmr-cel input { width: 74px; padding: 3px 6px; }
@@ -269,6 +292,7 @@ details table { margin-top: 8px; font-size: 13px; }
       <h2 id="t-mmr">MMR estimé</h2>
       <div class="onglets" id="modes-mmr" role="group" aria-label="Mode"></div>
     </div>
+    <div id="rang"></div>
     <div class="legende">
       <span><svg width="14" height="14" aria-hidden="true"><path d="M7 1 L13 7 L7 13 L1 7 Z" fill="var(--texte)" stroke="var(--panneau)" stroke-width="2"/></svg>valeur saisie</span>
       <span><svg width="22" height="10" aria-hidden="true"><line x1="1" y1="5" x2="21" y2="5" stroke="var(--courbe)" stroke-width="2" stroke-dasharray="5 3"/></svg>estimation après chaque match</span>
@@ -292,6 +316,7 @@ details table { margin-top: 8px; font-size: 13px; }
     <div id="liste"></div>
   </section>
 </main>
+<footer class="petit discret" lang="en">Portions of the materials used are trademarks and/or copyrighted works of Epic Games, Inc. All rights reserved by Epic. This material is not official and is not endorsed by Epic.</footer>
 <div id="bulle" class="cache" role="status"></div>
 
 <script>
@@ -407,6 +432,7 @@ function rendreAlertes() {
   if (etat && etat.erreur) a.push(el("div", { class: "alerte" }, el("div", { class: "texte", text: etat.erreur })));
   if (etat && etat.en_attente) a.push(el("div", { class: "alerte" }, el("div", { class: "texte" },
     `${pluriel(etat.en_attente, "match")} gardé${etat.en_attente > 1 ? "s" : ""} en mémoire : enregistrement dès que le fichier sera réparé.`)));
+  if (etat && etat.erreur_rangs) a.push(el("div", { class: "alerte" }, el("div", { class: "texte", text: etat.erreur_rangs })));
   if (etat && !etat.erreur) {
     for (const m of etat.inconnus) {
       const nom = el("input", { type: "text", maxlength: "40", placeholder: "ex. 4v4 classé", "aria-label": `Nom du mode ${m.id}` });
@@ -493,7 +519,7 @@ function rendreTableau() {
       el("td", { class: "ratio-cel" }, ratioMini(r.v, r.d)),
       el("td", { text: r.pm == null ? "" : (r.pm_exact ? "" : "~") + (r.pm > 0 ? "+" : r.pm < 0 ? "-" : "±") + Math.abs(r.pm),
         title: r.pm == null ? null : r.pm_exact ? "D'après les MMR saisis" : "Estimé : une partie du calcul utilise le gain moyen par match" }),
-      el("td", { text: r.mmr || "" }));
+      el("td", {}, r.rang ? el("span", { class: "rang-mini", title: titreRang(r.rang) }, r.mmr, insigne(r.rang, 30)) : r.mmr || ""));
   });
   if (rows.length > 1) corps.push(el("tr", { class: "total" }, el("td", { text: "Total" }), el("td", { text: tv }), el("td", { text: td }),
     el("td", { class: "ratio-cel" }, ratioMini(tv, td)), el("td"), el("td")));
@@ -507,6 +533,59 @@ function ratioMini(v, d) {
     v + d ? el("div", { class: "barre", "aria-hidden": "true" },
       v ? el("i", { class: "v", style: `flex:${v}` }) : null, d ? el("i", { class: "d", style: `flex:${d}` }) : null) : null,
     el("span", { text: p == null ? "–" : `${p} %` }));
+}
+
+// ---------- rangs ----------
+// Image du dossier rangs/ si elle existe (1.png a 22.png), sinon insigne dessine ici : une couleur et une forme par famille,
+// 1 a 3 chevrons pour le niveau, 4 points en bas pour la division.
+const FAMILLES = [
+  ["#b87545", "#6b3f20"], ["#b9c3cf", "#5f6b79"], ["#f0c040", "#8a6410"], ["#5fd3e0", "#1c6d80"],
+  ["#4c8dff", "#1b3f96"], ["#b06cf5", "#55249a"], ["#ff5468", "#8f1428"], ["#ffffff", "#a24bd6"]];
+const BLASON = "M16 3 L26 7 V16 Q26 23 16 27 Q6 23 6 16 V7 Z", LOSANGE = "M16 2 L28 14 L16 28 L4 14 Z";
+const AILES = "M8 8 L0 5 L3 11 L1 12 L5 17 L4 19 L10 22 Z M24 8 L32 5 L29 11 L31 12 L27 17 L28 19 L22 22 Z";
+const ETOILE = "M16 1 L20 10 L30 9 L23 16 L27 26 L16 21 L5 26 L9 16 L2 9 L12 10 Z";
+function insigne(r, taille) {
+  const f = Math.floor(r.i / 3), niveau = r.i % 3 + 1, [clair, fonce] = FAMILLES[f];
+  const s = svgEl("svg", { viewBox: "0 0 32 36", width: taille, height: taille * 36 / 32, class: "insigne", role: "img", "aria-label": nomRang(r) });
+  const image = etat?.images_rangs?.[r.i];
+  const dessin = svgEl("g", {});
+  if (image) {
+    const img = svgEl("image", { href: image, x: 1, y: 0, width: 30, height: 30 });
+    img.addEventListener("error", () => { img.remove(); dessinerInsigne(dessin, f, niveau, clair, fonce); });
+    dessin.append(img);
+  } else dessinerInsigne(dessin, f, niveau, clair, fonce);
+  s.append(dessin);
+  if (r.div) for (let k = 0; k < 4; k++)
+    s.append(svgEl("circle", { cx: 7 + k * 6, cy: 33, r: 2, fill: k < r.div ? clair : "var(--trait)" }));
+  return s;
+}
+function dessinerInsigne(s, f, niveau, clair, fonce) {
+  if (f === 5 || f === 6) s.append(svgEl("path", { d: AILES, fill: clair }));
+  s.append(svgEl("path", { d: f === 7 ? ETOILE : f === 3 || f === 4 ? LOSANGE : BLASON, fill: fonce, stroke: clair, "stroke-width": 2, "stroke-linejoin": "round" }));
+  if (f === 6) s.append(svgEl("path", { d: "M10 4 L10 -0.5 L13.5 2 L16 -1 L18.5 2 L22 -0.5 L22 4 L16 2.5 Z", fill: "#f0c040" }));
+  if (f < 7) for (let k = 0; k < niveau; k++) {
+    const y = 14.5 + (niveau - 1) * 2.25 - k * 4.5;
+    s.append(svgEl("path", { d: `M11 ${y + 2} L16 ${y - 2} L21 ${y + 2}`, fill: "none", stroke: "#fff", "stroke-width": 2.4, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  }
+}
+const nomRang = (r) => r.nom + (r.div ? ` Div ${["I", "II", "III", "IV"][r.div - 1]}` : "");
+const titreRang = (r) => nomRang(r) + (r.division ? ` · encore ${r.division.manque} MMR pour ${nomRang(r.division)}` : "");
+function rendreRang(c) {
+  const r = c && c.rang;
+  if (!r) return vider($("rang"));
+  const d = r.division, mmr = d ? d.seuil - d.manque : null;
+  const part = d ? Math.max(0, Math.min(100, 100 * (mmr - r.seuil) / (d.seuil - r.seuil))) : 100;
+  const vict = d ? Math.ceil(d.manque / c.gain) : 0;
+  // div I du rang suivant : la prochaine division est deja le prochain rang
+  const autre = d && r.rang.seuil !== d.seuil ? ` · ${r.rang.manque} pour ${r.rang.nom}` : "";
+  vider($("rang"), el("div", { class: "rang", title: `Seuils : ${etat.saison || "rangs.json"}. Le jeu laisse une petite marge avant de rétrograder : ton rang affiché peut différer d'une division.` },
+    insigne(r, 64),
+    el("div", { class: "infos" },
+      el("div", { class: "nom" }, r.nom, r.div ? el("span", { text: nomRang(r).slice(r.nom.length) }) : null, el("span", { class: "num", text: ` · ${c.actuel}` })),
+      el("div", { class: "jauge", "aria-hidden": "true" }, el("i", { style: `width:${part}%;background:${FAMILLES[Math.floor(r.i / 3)][0]}` })),
+      el("div", { class: "petit discret num" }, d
+        ? [el("b", { text: `Encore ${d.manque} MMR` }), ` pour ${nomRang(d)} (≈ ${pluriel(vict, "victoire")})${autre}`]
+        : "Rang maximum atteint"))));
 }
 
 // ---------- courbe du MMR ----------
@@ -523,6 +602,7 @@ function rendreMmr() {
   })));
   const c = courbes.find((x) => x.mode === ui.modeMmr);
   $("gain").textContent = c ? `± ${String(c.gain).replace(".", ",")} par match (${c.mesure ? "mesuré" : "par défaut"})` : "";
+  rendreRang(c);
   dessinerCourbe(c);
 
   const sel = $("mmr-mode");
@@ -632,6 +712,26 @@ function rendreValeurs(c) {
       el("tbody", {}, saisies.map((p) => el("tr", {}, el("td", { text: `${jj(p.t)} ${hh(p.t)}` }), el("td", { text: p.v })))))));
 }
 
+// ---------- tableau des scores d'un match ----------
+const COLONNES = [["score", "Score"], ["buts", "Buts"], ["passes", "Passes"], ["arrets", "Arrêts"], ["tirs", "Tirs"], ["demos", "Démos"]];
+function tableauScores(m) {
+  // matchs enregistres avant cette fonction : score, tirs et demos n'ont pas ete gardes
+  const cols = COLONNES.filter(([k]) => m.joueurs.some((p) => p[k] != null));
+  const note = (p) => (p.score ?? 0) * 1000 + (p.buts ?? 0) * 10 + (p.passes ?? 0) + (p.arrets ?? 0) / 10;
+  const equipe = (eq) => m.joueurs.filter((p) => p.equipe === eq).sort((a, b) => note(b) - note(a));
+  const gagnants = m.vainqueur === 0 || m.vainqueur === 1 ? equipe(m.vainqueur) : [];
+  const mvp = gagnants.length && gagnants[0].score ? gagnants[0] : null;
+  return el("div", { class: "detail" }, [0, 1].map((eq) => el("table", { class: "scores " + (eq ? "orange" : "bleu") },
+    el("thead", {}, el("tr", {},
+      el("th", { scope: "col" }, m.score ? el("b", { text: m.score[eq] }) : null, eq ? "Orange" : "Bleus"),
+      cols.map(([, t]) => el("th", { scope: "col", text: t })))),
+    el("tbody", {}, equipe(eq).map((p) => el("tr", { class: p.moi ? "moi" : null },
+      el("td", { title: p.nom }, p.nom, p === mvp ? el("span", { class: "mvp", text: "MVP", title: "Meilleur score de l'équipe gagnante" }) : null),
+      cols.map(([k]) => el("td", { text: p[k] ?? "–" }))))))),
+    m.joueurs.length && !cols.some(([k]) => k === "tirs")
+      ? el("div", { class: "petit discret", text: "Score, tirs et démos : non enregistrés pour ce match." }) : null);
+}
+
 // ---------- liste des matchs ----------
 function rendreListe() {
   if (occupe($("liste"))) return;  // MMR en cours de saisie dans la liste
@@ -657,20 +757,18 @@ function rendreListe() {
         title: r === "X" ? "Ne pas compter ce match" : `Marquer en ${RES[r][1].toLowerCase()}`,
         onclick: () => { if (m.res !== r) envoyer("corriger", { index: m.i, guid: m.guid, resultat: r }); },
       })));
-    const ligne = el("div", { class: "match" },
+    const basculer = () => { ouvert ? ui.ouverts.delete(m.guid + m.date) : ui.ouverts.add(m.guid + m.date); rendreListe(); };
+    const ligne = el("div", { class: "match", onclick: (e) => { if (!e.target.closest("button, input, .detail")) basculer(); } },
       el("span", { class: "heure", text: hh(m.date) }),
       el("span", { class: "res-cel" }, el("span", { class: `res ${m.res === "?" ? "inc" : m.res}` }, el("b", { text: lettre, "aria-hidden": "true" }), mot)),
       el("span", { class: "mode" }, el("button", {
-        type: "button", "aria-expanded": String(ouvert), title: "Voir les joueurs", text: m.nom,
-        onclick: () => { ouvert ? ui.ouverts.delete(m.guid + m.date) : ui.ouverts.add(m.guid + m.date); rendreListe(); },
+        type: "button", "aria-expanded": String(ouvert), title: "Voir le tableau des scores", text: m.nom,
+        onclick: basculer,
       })),
       el("span", { class: "sc", text: `${m.moi} – ${m.eux}`, title: m.reconnu ? "Toi – eux" : "Bleus – orange" }),
       el("span", { class: "mmr-cel" }, celluleMmr(m)),
       el("span", { class: "corr-cel" }, corr),
-      ouvert ? el("div", { class: "detail" }, [0, 1].map((eq) => el("div", {},
-        el("span", { text: eq === 0 ? "Bleus : " : "Orange : " }),
-        m.joueurs.filter((p) => p.equipe === eq).flatMap((p, k) => [k ? ", " : null,
-          el("span", { class: p.moi ? "moi" : null, text: p.nom + (p.buts ? ` (${p.buts} but${p.buts > 1 ? "s" : ""})` : "") })])))) : null);
+      ouvert ? tableauScores(m) : null);
     lignes.push(ligne);
   }
   if (ms.length > ui.montres) lignes.push(el("button", { class: "bouton plus", type: "button", text: `Afficher ${Math.min(PAR_PAGE, ms.length - ui.montres)} de plus`, onclick: () => { ui.montres += PAR_PAGE; rendreListe(); } }));

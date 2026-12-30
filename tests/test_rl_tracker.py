@@ -39,7 +39,8 @@ def etat_jeu(guid, mode, score, equipes=((MOI, 0), (LUI, 1)), vainqueur=None, te
     teams = [{"TeamNum": 0, "Name": "Blue", "Score": score[0]}, {"TeamNum": 1, "Name": "Orange", "Score": score[1]}]
     game = {"Teams": teams, "TimeSeconds": temps, "bOvertime": False, "PlaylistId": mode,
             "bHasWinner": vainqueur is not None, "Winner": ["Blue", "Orange"][vainqueur] if vainqueur is not None else ""}
-    players = [{"Name": n, "PrimaryId": pid, "TeamNum": t, "Goals": 0, "Assists": 0, "Saves": 0}
+    players = [{"Name": n, "PrimaryId": pid, "TeamNum": t, "Goals": 0, "Assists": 0, "Saves": 0,
+                "Score": 120, "Shots": 3, "Demos": 1}
                for (n, pid), t in equipes]
     return msg("UpdateState", {"MatchGuid": guid, "Game": game, "Players": players}, en_chaine=len(guid) % 2 == 0)
 
@@ -313,6 +314,51 @@ class Regles(Base):
             s.save()
             s.mmr_apres_match(500, -1, "C")  # casual
 
+    def test_stats_du_tableau_des_scores(self):
+        self.lancer(FauxJeu([match_complet("STAT", 11, (3, 1), 0)]))
+        self.assertTrue(attendre(lambda: len(self.matchs()) == 1))
+        self.store.add({"guid": "VIEUX", "date": rl.maintenant(), "mode": 11, "resultat": "V", "vainqueur": 0,
+                        "score": [1, 0], "joueurs": [{"nom": "Moi", "id": "1", "equipe": 0, "buts": 1}]})
+        vieux, neuf = self.suivi.etat()["matchs"]
+        p = neuf["joueurs"][0]
+        self.assertEqual((p["score"], p["tirs"], p["demos"], neuf["score"]), (120, 3, 1, [3, 1]))
+        self.assertEqual((vieux["joueurs"][0]["buts"], vieux["joueurs"][0]["tirs"]), (1, None))  # inconnu, pas 0
+
+    def test_rangs_fournis(self):
+        r = rl.Rangs(ICI / "rangs.json")
+        r.recharger_si_modifie()
+        self.assertIsNone(r.erreur)
+        self.assertEqual(set(r.modes), {i for i, (_, classe) in rl.MODES.items() if classe})
+        x = r.rang(11, 1255)
+        self.assertEqual((x["nom"], x["div"], x["division"]["manque"], x["rang"]["nom"], x["rang"]["manque"]),
+                         ("Champion II", 3, 27, "Champion III", 59))
+        self.assertEqual((r.rang(11, 1282)["div"], r.rang(11, 1281)["div"]), (4, 3))  # le seuil est inclus
+        self.assertEqual(r.rang(11, 1282)["division"]["nom"], "Champion III")
+        haut = r.rang(11, 2000)
+        self.assertEqual((haut["nom"], haut["div"], haut["division"]), ("Supersonic Legend", None, None))
+        self.assertEqual(r.rang(11, 0)["nom"], "Bronze I")
+        self.assertIsNone(r.rang(61, 1000))
+
+    def test_rangs_modifies_ou_faux(self):
+        f = self.dir / "rangs.json"
+        conf = json.loads((ICI / "rangs.json").read_text(encoding="utf-8"))
+        suivi = rl.Suivi(self.store, ui=Silence())
+        suivi.rangs = rl.Rangs(f)
+        self.store.saisir_mmr(11, 1255)
+        e = suivi.etat()
+        self.assertEqual((e["courbes"][0]["rang"], e["erreur_rangs"]), (None, None))  # sans fichier
+        f.write_text(json.dumps(conf), encoding="utf-8")
+        e = suivi.etat(e["h"])
+        self.assertEqual(e["courbes"][0]["rang"]["nom"], "Champion II")  # relu sans relancer
+        conf["modes"]["11"]["seuils"]["Champion II"] = [1195, 1100, 1248, 1282]
+        f.write_text(json.dumps(conf, indent=1), encoding="utf-8")
+        e = suivi.etat(e["h"])
+        self.assertIsNone(e["courbes"][0]["rang"])
+        self.assertIn("Champion II : 1100", e["erreur_rangs"])
+        self.assertIn(13, suivi.rangs.modes)  # les autres modes restent
+        f.write_text("{ pas du json", encoding="utf-8")
+        self.assertIn("illisible", suivi.etat(e["h"])["erreur_rangs"])
+
     def test_corriger_verifie_le_match(self):
         self.store.add({"guid": "Z1", "date": rl.maintenant(), "mode": 11, "resultat": "V", "vainqueur": 0,
                         "score": [1, 0], "joueurs": []})
@@ -449,6 +495,19 @@ class Web(Base):
         self.assertEqual(e["matchs"][0]["mmr"], [512, True])
         self.assertEqual(self.req("POST", "/api/mmr_match", {"index": 0, "guid": "M1", "valeur": None})[0], 200)
         self.assertEqual(self.req("GET", "/api/etat")[1]["matchs"][0]["mmr"], [None, False])
+
+    def test_images_des_rangs(self):
+        self.suivi.rangs = rl.Rangs(self.dir / "rangs.json")
+        self.assertEqual(self.req("GET", "/api/etat")[1]["images_rangs"], {})
+        (self.dir / "rangs").mkdir()
+        for nom in ("17.png", "23.png", "secret.txt"):
+            (self.dir / "rangs" / nom).write_bytes(b"\x89PNG" + nom.encode())
+        images = self.req("GET", "/api/etat")[1]["images_rangs"]
+        self.assertEqual(list(images), ["16"])  # Champion II
+        code, corps, r = self.req("GET", images["16"])
+        self.assertEqual((code, corps, r.getheader("Content-Type")), (200, b"\x89PNG17.png", "image/png"))
+        for chemin in ("/rangs/3", "/rangs/secret.txt", "/rangs/../rangs.json", "/rangs/..%2Frangs.json"):
+            self.assertEqual(self.req("GET", chemin)[0], 404)
 
     def test_corriger_par_interface(self):
         self.store.add({"guid": "C1", "date": rl.maintenant(), "mode": 11, "resultat": "V", "vainqueur": 0,
