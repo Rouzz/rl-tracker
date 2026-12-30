@@ -200,7 +200,7 @@ class Store:
 
     def gain(self, mode):
         """(MMR moyen par match, mesure ?) d'apres les MMR saisis."""
-        pts, total, poids = [e for e in self.data["mmr"] if e["mode"] == mode], 0, 0
+        pts, total, poids = self.saisies(mode), 0, 0
         for a, b in zip(pts, pts[1:]):
             n, delta = self.net(mode, a["date"], b["date"]), b["valeur"] - a["valeur"]
             # hors de cette plage : matchs non suivis ou reset de saison, on ignore
@@ -210,7 +210,7 @@ class Store:
 
     def mmr(self, mode):
         """MMR actuel en texte : exact juste apres une saisie, sinon estime (~)."""
-        pts = [e for e in self.data["mmr"] if e["mode"] == mode]
+        pts = self.saisies(mode)
         if not pts:
             return ""
         last = pts[-1]
@@ -219,21 +219,62 @@ class Store:
         val = last["valeur"] + self.net(mode, last["date"]) * self.gain(mode)[0]
         return f"{'~' if joue else ''}{val:.0f}"
 
+    def saisies(self, mode):
+        """MMR saisis pour ce mode, du plus ancien au plus recent."""
+        return sorted((e for e in self.data["mmr"] if e["mode"] == mode), key=lambda e: e["date"])
+
     def courbe(self, mode):
-        """Points du MMR : valeurs saisies, puis estimation apres chaque match."""
+        """Points du MMR : un par match (estime, ou saisi juste apres le match), plus les saisies isolees.
+
+        Une saisie faite apres un match et avant le suivant du meme mode est le MMR de fin de
+        ce match : elle remplace son estimation au lieu d'ajouter un second point.
+        """
         g = self.gain(mode)[0]
         evts = sorted([(e["date"], 0, e) for e in self.data["mmr"] if e["mode"] == mode]
                       + [(m["date"], 1, m) for m in self.data["matchs"]
                          if m["mode"] == mode and m["resultat"] in ("V", "D", "Q")], key=lambda x: (x[0], x[1]))
-        pts, val = [], None
+        pts, val, attente = [], None, None  # attente : point du dernier match, sans saisie depuis
         for date, saisie, x in evts:
             if saisie == 0:
                 val = x["valeur"]
-                pts.append({"t": date, "v": val, "saisi": True})
-            elif val is not None:
-                val += g if x["resultat"] == "V" else -g
-                pts.append({"t": date, "v": round(val, 1), "saisi": False, "r": x["resultat"]})
-        return pts
+                if attente is not None:
+                    attente.update(v=val, saisi=True)
+                    attente = None
+                else:
+                    pts.append({"t": date, "v": val, "saisi": True})
+            else:
+                if val is not None:
+                    val += g if x["resultat"] == "V" else -g
+                attente = {"t": date, "v": None if val is None else round(val, 1), "saisi": False,
+                           "r": x["resultat"], "g": x["guid"]}
+                pts.append(attente)
+        return [p for p in pts if p["v"] is not None]  # matchs d'avant la premiere saisie
+
+    def variation(self, mode, debut, pts=None):
+        """(gain ou perte de MMR depuis `debut`, exact ?) d'apres la courbe ; None sans match.
+
+        Sans valeur connue avant la periode (premiers matchs d'un mode, placements), le depart
+        est estime en retirant le gain moyen des matchs joues avant la premiere valeur connue.
+        """
+        ms = [m for m in self.data["matchs"]
+              if m["mode"] == mode and m["resultat"] in ("V", "D", "Q") and m["date"] >= debut]
+        if not ms:
+            return None
+        pts = self.courbe(mode) if pts is None else pts
+        dans = [p for p in pts if p["t"] >= debut]
+        g = self.gain(mode)[0]
+        if not dans:
+            return round(sum(1 if m["resultat"] == "V" else -1 for m in ms) * g), False
+        avant = [p for p in pts if p["t"] < debut]
+        if avant:
+            depart, exact = avant[-1]["v"], avant[-1]["saisi"]
+        else:
+            p0 = dans[0]
+            k = sum(1 if m["resultat"] == "V" else -1 for m in ms if m["date"] <= p0["t"])
+            if not p0["saisi"]:  # estimation : p0 compte deja ses matchs depuis une saisie anterieure
+                k = 0
+            depart, exact = p0["v"] - k * g, k == 0 and p0["saisi"] and "g" not in p0
+        return round(dans[-1]["v"] - depart), exact and dans[-1]["saisi"]
 
     def find_mode(self, txt):
         """'2v2', '2v2 classe', 'hoops' ou un identifiant -> id d'un mode classe."""
@@ -285,6 +326,41 @@ class Store:
             avant = self.mmr(mode)
             d["mmr"].append({"date": maintenant(), "mode": mode, "valeur": valeur})
             return avant
+        return self._modifier(f)
+
+    def _saisie_du_match(self, ms, m):
+        """Saisie faite apres ce match et avant le match suivant du meme mode, ou None."""
+        suivant = min((x["date"] for x in ms if x["mode"] == m["mode"] and x["date"] > m["date"]
+                       and x["resultat"] in ("V", "D", "Q")), default="9999")
+        return next((e for e in self.saisies(m["mode"]) if m["date"] < e["date"] < suivant), None)
+
+    def mmr_apres_match(self, valeur, index, guid=None):
+        """Fixe le MMR affiche a la fin d'un match classe (None : retire la saisie)."""
+        if valeur is not None:
+            valeur = int(valeur)
+            if not 0 <= valeur <= 5000:
+                raise ValueError("Le MMR doit être compris entre 0 et 5000.")
+
+        def f(d):
+            ms = d["matchs"]
+            if not -len(ms) <= index < len(ms):
+                raise LookupError("Ce match n'existe plus.")
+            m = ms[index]
+            if guid is not None and m["guid"] != guid:
+                raise LookupError("La liste a changé entre-temps : réessaie.")
+            if not self.mode(m["mode"])[1] or m["resultat"] not in ("V", "D", "Q"):
+                raise ValueError("Le MMR ne se note que sur un match classé compté.")
+            e = self._saisie_du_match(ms, m)
+            if valeur is None:
+                if e:
+                    d["mmr"].remove(e)
+            elif e:
+                e["valeur"] = valeur
+            else:
+                date = (datetime.fromisoformat(m["date"]) + timedelta(seconds=1)).isoformat(timespec="seconds")
+                d["mmr"].append({"date": date, "mode": m["mode"], "valeur": valeur})
+                d["mmr"].sort(key=lambda x: x["date"])
+            return m
         return self._modifier(f)
 
     def corriger(self, resultat, index=-1, guid=None):
@@ -997,13 +1073,20 @@ class Suivi:
                   "jour": debut_jour(today).isoformat(timespec="seconds"),
                   "semaine": debut_jour(today - timedelta(days=6)).isoformat(timespec="seconds"),
                   "tout": ""}
+        courbes_pts = {mode: s.courbe(mode) for mode in {e["mode"] for e in s.data["mmr"]}}
         tableaux = {}
         for p, debut in debuts.items():
             rows = bilan(s, [m for m in ms if m["date"] >= debut])
             for r in rows:
-                r["pm"] = round((r["v"] - r["d"]) * s.gain(r["mode"])[0]) if r["classe"] else None
+                r["pm"], r["pm_exact"] = None, False
+                if r["classe"]:
+                    var = s.variation(r["mode"], debut, courbes_pts.get(r["mode"], []))
+                    if var:
+                        r["pm"], r["pm_exact"] = var
                 r["mmr"] = s.mmr(r["mode"]) if r["classe"] else ""
             tableaux[p] = rows
+        mmr_match = {(p["g"], p["t"]): (round(p["v"]), p["saisi"])
+                     for pts in courbes_pts.values() for p in pts if "g" in p}
         ident = self.identite()
         liste = []
         for i in range(len(ms) - 1, max(-1, len(ms) - 1 - MATCHS_ENVOYES), -1):
@@ -1015,13 +1098,14 @@ class Suivi:
             liste.append({"i": i, "guid": m["guid"], "date": m["date"], "nom": s.mode(m["mode"])[0],
                           "classe": s.mode(m["mode"])[1], "res": m["resultat"], "moi": a, "eux": b,
                           "reconnu": me is not None,
+                          "mmr": mmr_match.get((m["guid"], m["date"]), (None, False)),
                           "joueurs": [{"nom": p["nom"], "equipe": p["equipe"], "buts": p.get("buts", 0),
                                        "moi": p is me} for p in joueurs]})
         courbes = []
         for mode in sorted({e["mode"] for e in s.data["mmr"]}):
             g, mesure = s.gain(mode)
             courbes.append({"mode": mode, "nom": s.mode(mode)[0], "gain": round(g, 1), "mesure": mesure,
-                            "actuel": s.mmr(mode), "points": s.courbe(mode)})
+                            "actuel": s.mmr(mode), "points": courbes_pts[mode]})
         candidats = {}
         for m in ms:
             if m["resultat"] == "?":
@@ -1041,7 +1125,7 @@ class Suivi:
         }
 
     # --- actions de l'interface (memes methodes que les commandes du terminal) ---
-    ACTIONS = ("mmr", "corriger", "nommer", "moi", "activer_api", "fermer")
+    ACTIONS = ("mmr", "mmr_match", "corriger", "nommer", "moi", "activer_api", "fermer")
 
     def action(self, nom, corps):
         s = self.store
@@ -1050,6 +1134,11 @@ class Suivi:
             avant = s.saisir_mmr(mode, corps["valeur"])
             self.ui.log(f"Interface : MMR {s.mode(mode)[0]} = {int(corps['valeur'])}")
             return "MMR enregistré" + (f" (l'outil estimait {avant})" if avant else "")
+        if nom == "mmr_match":
+            v = corps["valeur"]
+            m = s.mmr_apres_match(None if v in (None, "") else v, int(corps["index"]), corps.get("guid"))
+            self.ui.log(f"Interface : MMR après le match de {m['date'][11:16]} = {v if v not in (None, '') else 'retiré'}")
+            return "MMR du match enregistré" if v not in (None, "") else "MMR du match retiré"
         if nom == "corriger":
             m = s.corriger(corps["resultat"], int(corps["index"]), corps.get("guid"))
             self.ui.log(f"Interface : match de {m['date'][11:16]} corrigé en {m['resultat']}")

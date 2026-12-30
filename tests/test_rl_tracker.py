@@ -269,6 +269,50 @@ class Regles(Base):
         s.data["mmr"].append({"date": "2026-12-01T14:00:00", "mode": 11, "valeur": 1046})
         self.assertEqual(s.gain(11), (46 / 4, True))
 
+    def _rumble(self):
+        """Placements en Rumble : aucun MMR avant, saisie apres chaque match."""
+        s = self.store
+        s.data["matchs"] = [
+            {"guid": "R1", "date": "2026-12-30T20:00:00", "mode": 28, "resultat": "V", "vainqueur": 0, "score": [2, 1], "joueurs": []},
+            {"guid": "R2", "date": "2026-12-30T20:10:00", "mode": 28, "resultat": "D", "vainqueur": 1, "score": [0, 1], "joueurs": []}]
+        s.data["mmr"] = [{"date": "2026-12-30T20:08:00", "mode": 28, "valeur": 480},
+                         {"date": "2026-12-30T20:18:00", "mode": 28, "valeur": 454}]
+        s.save()
+
+    def test_saisie_apres_match_un_seul_point(self):
+        self._rumble()
+        pts = self.store.courbe(28)
+        self.assertEqual([(p["v"], p["saisi"], p.get("g")) for p in pts], [(480, True, "R1"), (454, True, "R2")])
+
+    def test_variation_sans_mmr_de_depart(self):
+        self._rumble()
+        # depart estime : 480 - 9,5 (une victoire avant la premiere valeur connue)
+        self.assertEqual(self.store.variation(28, "2026-12-30T19:00:00"), (round(454 - 470.5), False))
+        self.store.data["mmr"].insert(0, {"date": "2026-12-30T19:30:00", "mode": 28, "valeur": 500})
+        self.assertEqual(self.store.variation(28, "2026-12-30T19:00:00"), (-46, True))
+        self.assertEqual(self.store.variation(28, "2026-12-30T19:45:00"), (454 - 500, True))
+
+    def test_mmr_apres_match(self):
+        self._rumble()
+        s = self.store
+        s.mmr_apres_match(470, 0, "R1")  # modifie la saisie existante
+        self.assertEqual([e["valeur"] for e in s.saisies(28)], [470, 454])
+        s.mmr_apres_match(None, 1, "R2")  # retire
+        self.assertEqual(len(s.saisies(28)), 1)
+        s.mmr_apres_match(460, 1, "R2")  # recree, juste apres le match
+        self.assertEqual(s.saisies(28)[-1], {"date": "2026-12-30T20:10:01", "mode": 28, "valeur": 460})
+        s.data["matchs"].insert(1, {"guid": "R0", "date": "2026-12-30T19:00:00", "mode": 28, "resultat": "V",
+                                    "vainqueur": 0, "score": [1, 0], "joueurs": []})
+        s.save()
+        s.mmr_apres_match(490, 1, "R0")  # match ancien : saisie inseree a sa place chronologique
+        self.assertEqual([e["valeur"] for e in json.loads(self.db.read_text(encoding="utf-8"))["mmr"]], [490, 470, 460])
+        self.assertEqual(s.mmr(28), "460")
+        with self.assertRaises(ValueError):
+            s.data["matchs"].append({"guid": "C", "date": "2026-12-30T21:00:00", "mode": 2, "resultat": "V",
+                                     "vainqueur": 0, "score": [1, 0], "joueurs": []})
+            s.save()
+            s.mmr_apres_match(500, -1, "C")  # casual
+
     def test_corriger_verifie_le_match(self):
         self.store.add({"guid": "Z1", "date": rl.maintenant(), "mode": 11, "resultat": "V", "vainqueur": 0,
                         "score": [1, 0], "joueurs": []})
@@ -395,6 +439,16 @@ class Web(Base):
         self.assertEqual(self.req("POST", "/api/rien", {})[0], 404)
         self.assertEqual(self.req("POST", "/api/mmr", {"mode": 11})[0], 400)
         self.assertEqual(self.req("POST", "/api/mmr", {"mode": 1, "valeur": 1000})[0], 400)  # casual
+
+    def test_mmr_match_par_interface(self):
+        self.store.add({"guid": "M1", "date": "2026-12-30T20:00:00", "mode": 28, "resultat": "V", "vainqueur": 0,
+                        "score": [1, 0], "joueurs": []})
+        code, rep, _ = self.req("POST", "/api/mmr_match", {"index": 0, "guid": "M1", "valeur": 512})
+        self.assertEqual(code, 200, rep)
+        e = self.req("GET", "/api/etat")[1]
+        self.assertEqual(e["matchs"][0]["mmr"], [512, True])
+        self.assertEqual(self.req("POST", "/api/mmr_match", {"index": 0, "guid": "M1", "valeur": None})[0], 200)
+        self.assertEqual(self.req("GET", "/api/etat")[1]["matchs"][0]["mmr"], [None, False])
 
     def test_corriger_par_interface(self):
         self.store.add({"guid": "C1", "date": rl.maintenant(), "mode": 11, "resultat": "V", "vainqueur": 0,

@@ -182,7 +182,7 @@ details table { margin-top: 8px; font-size: 13px; }
 #matchs { grid-area: matchs; }
 .jour { font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--texte-2); padding: 14px 0 6px; border-bottom: 1px solid var(--trait); }
 .jour:first-child { padding-top: 0; }
-.match { display: grid; grid-template-columns: 46px 104px minmax(0, 1fr) 64px auto; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--grille); }
+.match { display: grid; grid-template-columns: 46px 104px minmax(0, 1fr) 56px 74px auto; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--grille); }
 .match .heure { color: var(--texte-2); font-variant-numeric: tabular-nums; font-size: 13px; }
 .match .mode { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .match .sc { font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
@@ -206,9 +206,19 @@ details table { margin-top: 8px; font-size: 13px; }
 .detail span.moi { color: var(--texte); font-weight: 600; }
 .match .mode button { background: none; border: 0; padding: 0; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .plus { margin-top: 12px; }
+.mmr-cel input { width: 74px; padding: 3px 6px; }
+.mmr-match {
+  background: none; border: 1px solid transparent; border-radius: 4px; padding: 2px 6px; width: 100%;
+  font-size: 13px; color: var(--texte-2); font-variant-numeric: tabular-nums; text-align: right;
+  display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px;
+}
+.mmr-match:hover { border-color: var(--trait); color: var(--texte); }
+.mmr-match.saisi { color: var(--texte); font-weight: 600; }
+.losange { width: 7px; height: 7px; background: var(--texte); transform: rotate(45deg); display: inline-block; }
 @media (max-width: 560px) {
   .match { grid-template-columns: 42px minmax(0, 1fr) 56px; }
   .match .res-cel { grid-column: 2; }
+  .match .mmr-cel { grid-column: 3; }
   .match .corr-cel { grid-column: 2 / -1; }
   .ratio .pct { font-size: 72px; }
   .mini .barre { display: none; }
@@ -267,7 +277,7 @@ details table { margin-top: 8px; font-size: 13px; }
     <div id="graphe"></div>
     <div id="valeurs"></div>
     <form id="form-mmr" class="saisie-mmr ligne-form" autocomplete="off">
-      <label for="mmr-mode">MMR affiché par le jeu</label>
+      <label for="mmr-mode" title="Pour un match précis, clique sur son MMR dans la liste des matchs">MMR affiché par le jeu</label>
       <select id="mmr-mode" aria-label="Mode classé"></select>
       <input id="mmr-valeur" type="number" min="0" max="5000" step="1" inputmode="numeric" placeholder="ex. 1114" aria-label="Valeur du MMR" required>
       <button class="bouton principal" type="submit">Enregistrer</button>
@@ -290,7 +300,7 @@ details table { margin-top: 8px; font-size: 13px; }
 const NOMS_PERIODE = { session: "de la session", jour: "d'aujourd'hui", semaine: "des 7 derniers jours", tout: "" };
 const RES = { V: ["V", "Victoire"], D: ["D", "Défaite"], Q: ["Q", "Quitté"], X: ["–", "Ignoré"], "?": ["?", "Non reconnu"] };
 const PAR_PAGE = 40;
-const ui = { periode: ["session", "jour", "semaine", "tout"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "session", modeMmr: null, montres: PAR_PAGE, ouverts: new Set() };
+const ui = { editMmr: null,  periode: ["session", "jour", "semaine", "tout"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "session", modeMmr: null, montres: PAR_PAGE, ouverts: new Set() };
 let etat = null, h = "", horsLigne = false;
 
 const $ = (id) => document.getElementById(id);
@@ -481,7 +491,8 @@ function rendreTableau() {
       el("td", {}, r.nom, r.q ? el("span", { class: "note", text: `${pluriel(r.q, "quitté")}, ${r.classe ? "compté" + (r.q > 1 ? "s" : "") + " en D" : "non compté" + (r.q > 1 ? "s" : "")}` }) : null),
       el("td", { text: r.v }), el("td", { text: r.d }),
       el("td", { class: "ratio-cel" }, ratioMini(r.v, r.d)),
-      el("td", { text: r.pm == null ? "" : (r.pm > 0 ? "+" : r.pm < 0 ? "−" : "±") + Math.abs(r.pm) }),
+      el("td", { text: r.pm == null ? "" : (r.pm_exact ? "" : "~") + (r.pm > 0 ? "+" : r.pm < 0 ? "-" : "±") + Math.abs(r.pm),
+        title: r.pm == null ? null : r.pm_exact ? "D'après les MMR saisis" : "Estimé : une partie du calcul utilise le gain moyen par match" }),
       el("td", { text: r.mmr || "" }));
   });
   if (rows.length > 1) corps.push(el("tr", { class: "total" }, el("td", { text: "Total" }), el("td", { text: tv }), el("td", { text: td }),
@@ -623,6 +634,7 @@ function rendreValeurs(c) {
 
 // ---------- liste des matchs ----------
 function rendreListe() {
+  if (occupe($("liste"))) return;  // MMR en cours de saisie dans la liste
   const debut = etat.debuts[ui.periode];
   const ms = etat.matchs.filter((m) => !debut || m.date >= debut);
   const bloc = $("liste");
@@ -653,6 +665,7 @@ function rendreListe() {
         onclick: () => { ouvert ? ui.ouverts.delete(m.guid + m.date) : ui.ouverts.add(m.guid + m.date); rendreListe(); },
       })),
       el("span", { class: "sc", text: `${m.moi} – ${m.eux}`, title: m.reconnu ? "Toi – eux" : "Bleus – orange" }),
+      el("span", { class: "mmr-cel" }, celluleMmr(m)),
       el("span", { class: "corr-cel" }, corr),
       ouvert ? el("div", { class: "detail" }, [0, 1].map((eq) => el("div", {},
         el("span", { text: eq === 0 ? "Bleus : " : "Orange : " }),
@@ -662,6 +675,34 @@ function rendreListe() {
   }
   if (ms.length > ui.montres) lignes.push(el("button", { class: "bouton plus", type: "button", text: `Afficher ${Math.min(PAR_PAGE, ms.length - ui.montres)} de plus`, onclick: () => { ui.montres += PAR_PAGE; rendreListe(); } }));
   vider(bloc, lignes);
+}
+
+/** MMR de fin de match : losange = saisi, ~ = estimé. Clic pour noter le vrai MMR affiché par le jeu. */
+function celluleMmr(m) {
+  if (!m.classe || !"VDQ".includes(m.res)) return null;
+  const [v, saisi] = m.mmr, cle = m.guid + m.date;
+  if (ui.editMmr === cle) {
+    const champ = el("input", { type: "number", min: "0", max: "5000", step: "1", inputmode: "numeric",
+      value: v == null ? "" : v, "aria-label": "MMR à la fin de ce match" });
+    const fermer = () => { ui.editMmr = null; champ.value = ""; champ.blur(); rendreListe(); };
+    champ.addEventListener("keydown", async (e) => {
+      if (e.key === "Escape") fermer();
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const val = champ.value.trim();
+      if (val === "" && !saisi) return fermer();
+      if (await envoyer("mmr_match", { index: m.i, guid: m.guid, valeur: val === "" ? null : +val })) fermer();
+    });
+    champ.addEventListener("blur", () => setTimeout(() => { if (ui.editMmr === cle && document.activeElement !== champ) fermer(); }, 150));
+    setTimeout(() => { champ.focus(); champ.select(); });
+    return champ;
+  }
+  return el("button", {
+    type: "button", class: "mmr-match" + (saisi ? " saisi" : ""),
+    title: saisi ? "MMR saisi — clic pour le changer (vide = retirer)" : "Clic pour noter le MMR affiché par le jeu après ce match",
+    onclick: () => { ui.editMmr = cle; rendreListe(); },
+  }, saisi ? el("i", { class: "losange", "aria-hidden": "true" }) : null,
+    v == null ? "MMR ?" : (saisi ? "" : "~") + v);
 }
 
 function rendre() {

@@ -124,6 +124,10 @@ La Stats API ne donne pas le MMR. L'outil l'estime à partir de la dernière val
 - `1114` : valeur exacte, aucun match joué dans ce mode depuis la saisie.
 - `~1133` : estimation.
 
+**MMR d'un match précis :** dans la liste des matchs, clique sur le MMR d'un match classé (`~1133` ou `MMR ?`) et tape celui affiché par le jeu à la fin de ce match, puis `Entrée`. Vide + `Entrée` retire la saisie. Pratique en placement, où le MMR bouge beaucoup : une saisie faite juste après un match devient le MMR de fin de ce match, sans ajouter un second point à la courbe.
+
+**Colonne `+/−` :** le gain ou la perte réels sur la période, d'après les MMR saisis. Précédé de `~` quand une partie est estimée, par exemple pour les premiers matchs d'un mode, avant toute saisie.
+
 Il compte 9,5 points par match au départ, puis mesure ta vraie moyenne quand tu as saisi plusieurs valeurs. Pour voir ton MMR en jeu, active son affichage dans les paramètres de Rocket League.
 
 ## Règles de calcul
