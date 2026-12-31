@@ -4,6 +4,14 @@ Petit outil perso qui enregistre chaque match de Rocket League et affiche le rat
 
 Il lit la [Stats API officielle](https://www.rocketleague.com/en/developer/stats-api) du jeu, qui diffuse les événements du match en local sur le PC. Rien n'est injecté dans le jeu et aucune donnée n'est envoyée sur Internet.
 
+![La fenêtre du suivi : ratio de la session, match en cours, rang et courbe du MMR, liste des matchs](captures/interface.png)
+
+Le tableau des scores d'un match, en cliquant dessus :
+
+![Tableau des scores : score, buts, passes, arrêts, tirs et démolitions de chaque joueur](captures/tableau-des-scores.png)
+
+*Captures faites avec des données fictives.*
+
 **Prévu pour :** Windows, Rocket League sur Steam.
 
 ## Installation
